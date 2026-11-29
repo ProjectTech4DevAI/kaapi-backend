@@ -16,6 +16,7 @@ Conditional forwarding:
 
 import json
 import logging
+import re
 from enum import StrEnum
 from typing import Any, cast
 from uuid import UUID
@@ -36,7 +37,7 @@ from app.core.batch import (
     process_completed_batch,
     start_batch_job,
 )
-from app.core.batch.base import BatchProvider
+from app.core.batch.base import BatchProvider, BatchSubmissionRejectedError
 from app.core.batch.client import GeminiClient
 from app.core.config import settings
 from app.core.db import engine
@@ -47,7 +48,7 @@ from app.crud.assessment.batch import (
     build_openai_jsonl,
 )
 from app.crud.credentials import get_provider_credential
-from app.crud.job import get_batch_job
+from app.crud.job import get_batch_job, update_batch_job
 from app.models.assessment import (
     Assessment,
     AssessmentAttachment,
@@ -59,11 +60,11 @@ from app.models.assessment import (
     StageStatus,
     Verdict,
 )
-from app.models.batch_job import BatchJob, BatchJobType
+from app.models.batch_job import BatchJob, BatchJobType, BatchJobUpdate
 from app.models.config.assessment_blob import (
     ATTACHMENT_COLUMN_TYPES,
+    AssessmentCompletionConfig,
     AssessmentConfigBlob,
-    AssessmentPreFilters,
     TopicRelevanceFilter,
 )
 from app.models.llm.constants import DEFAULT_ASSESSMENT_BATCH_MAX_TOKENS
@@ -71,6 +72,14 @@ from app.services.llm.mappers import (
     map_kaapi_to_anthropic_params,
     map_kaapi_to_google_params,
     map_kaapi_to_openai_params,
+)
+from app.services.assessment.api.provider_errors import (
+    describe_exception,
+    error_from_payload,
+    format_provider_error,
+    job_failure_reason,
+    join_reasons,
+    row_error,
 )
 from app.services.assessment.utils.attachments import rewrite_gcs_attachment_urls
 from app.services.assessment.validators import normalize_llm_text, stage_batch_prefix
@@ -104,9 +113,12 @@ def _google_gcp_credential(
 # Re-poll cadence for a stage's provider batch, mirroring the assessment cron interval.
 POLL_COUNTDOWN_SECONDS = settings.CRON_INTERVAL_MINUTES * 60
 
+# Row error when a provider batch returns neither an output nor an error line for a row.
+MISSING_RESULT_ERROR = "No result returned by the provider"
 
-class ApiStage(StrEnum):
-    """Pipeline stage identifiers; names match the pre-filter config + result fields."""
+
+class PipelineStage(StrEnum):
+    """Stage names of the API-client pipeline; they key the config, the run state and the result."""
 
     TOPIC_RELEVANCE = "topic_relevance"
     ASSESSMENT = "assessment"
@@ -163,30 +175,30 @@ def is_supported_provider(provider_name: str) -> bool:
     return provider_name in _SUPPORTED_PROVIDERS
 
 
-def build_pipeline(
-    pre_filters: AssessmentPreFilters | None,
-) -> list[dict[str, str]]:
-    """Ordered stages: GATE pre-filters, then PASS-THROUGH pre-filters, then assessment."""
-    present: list[tuple[ApiStage, TopicRelevanceFilter]] = []
-    if pre_filters is not None:
-        if pre_filters.topic_relevance is not None:
-            present.append((ApiStage.TOPIC_RELEVANCE, pre_filters.topic_relevance))
+def build_pipeline(blob: AssessmentConfigBlob) -> list[dict[str, str]]:
+    """Ordered stages the config declares: GATE pre-filters, PASS-THROUGH pre-filters, assessment."""
+    pre_filter_stages: list[tuple[PipelineStage, TopicRelevanceFilter]] = []
+    if blob.pre_filters is not None and blob.pre_filters.topic_relevance is not None:
+        pre_filter_stages.append(
+            (PipelineStage.TOPIC_RELEVANCE, blob.pre_filters.topic_relevance)
+        )
 
     gates = [
         {"stage": stage.value, "kind": StageKind.GATE.value}
-        for stage, flt in present
-        if flt.stop_on_fail
+        for stage, pre_filter in pre_filter_stages
+        if pre_filter.stop_on_fail
     ]
     passthrough = [
         {"stage": stage.value, "kind": StageKind.PASS_THROUGH.value}
-        for stage, flt in present
-        if not flt.stop_on_fail
+        for stage, pre_filter in pre_filter_stages
+        if not pre_filter.stop_on_fail
     ]
-    return [
-        *gates,
-        *passthrough,
-        {"stage": ApiStage.ASSESSMENT.value, "kind": StageKind.ASSESSMENT.value},
-    ]
+    assessment = (
+        [{"stage": PipelineStage.ASSESSMENT.value, "kind": StageKind.ASSESSMENT.value}]
+        if blob.assessment is not None
+        else []
+    )
+    return [*gates, *passthrough, *assessment]
 
 
 def next_stage(pipeline: list[dict[str, str]], current: str) -> str | None:
@@ -207,7 +219,7 @@ def column_kinds(
 ) -> tuple[list[str], list[AssessmentAttachment]]:
     """Split columns into text names and attachment specs per the config's ``input_schema``.
 
-    A column typed image/pdf/video is an attachment (url-format only); anything else is text.
+    A column typed image/pdf/video/audio is an attachment (url-format only); anything else is text.
     """
     text_columns: list[str] = []
     attachments: list[AssessmentAttachment] = []
@@ -247,18 +259,25 @@ def build_rows(
     return rows, text_columns, attachments
 
 
-def _stage_prompt(blob: AssessmentConfigBlob, stage: str) -> str | None:
+def stage_prompt(blob: AssessmentConfigBlob, stage: str) -> str | None:
     """Per-row prompt template for a stage, sourced from the config's ``submission``.
 
     The assessment carries a mandatory ``submission``; a pre-filter may carry its own
     optional one (None when it declares none — its criteria then live entirely in
     params.instructions with the item's columns + attachments as the user content).
     """
-    if stage == ApiStage.ASSESSMENT:
-        return blob.assessment.params["submission"]
+    if stage == PipelineStage.ASSESSMENT:
+        return _assessment_config(blob).params["submission"]
     return cast(
         "str | None", _prefilter_for_stage(blob, stage).params.get("submission")
     )
+
+
+def _assessment_config(blob: AssessmentConfigBlob) -> AssessmentCompletionConfig:
+    """The assessment block; the pipeline carries an assessment stage only when it exists."""
+    if blob.assessment is None:
+        raise ValueError("[_assessment_config] Config has no assessment block")
+    return blob.assessment
 
 
 def _prefilter_for_stage(
@@ -267,20 +286,20 @@ def _prefilter_for_stage(
     """The pre-filter config object for a pre-filter stage (topic_relevance)."""
     pre = blob.pre_filters
     if pre is not None:
-        if stage == ApiStage.TOPIC_RELEVANCE and pre.topic_relevance is not None:
+        if stage == PipelineStage.TOPIC_RELEVANCE and pre.topic_relevance is not None:
             return pre.topic_relevance
     raise ValueError(
         f"[_prefilter_for_stage] No pre-filter configured for stage {stage}"
     )
 
 
-def _stage_params(blob: AssessmentConfigBlob, stage: str) -> dict[str, Any]:
+def stage_params(blob: AssessmentConfigBlob, stage: str) -> dict[str, Any]:
     """Kaapi params for a stage: the assessment uses its own params + output schema; each
     pre-filter uses ITS own params (criteria in params.instructions), with the verdict
     schema + gate directive layered on.
     """
-    if stage == ApiStage.ASSESSMENT:
-        params = dict(blob.assessment.params)
+    if stage == PipelineStage.ASSESSMENT:
+        params = dict(_assessment_config(blob).params)
         json_schema = params.pop("json_output_schema", None)
         # submission is a prompt concern, not a provider param.
         params.pop("submission", None)
@@ -290,8 +309,8 @@ def _stage_params(blob: AssessmentConfigBlob, stage: str) -> dict[str, Any]:
         params["instructions"] = normalize_llm_text(params.get("instructions") or "")
         return params
 
-    flt = _prefilter_for_stage(blob, stage)
-    params = dict(flt.params)
+    pre_filter = _prefilter_for_stage(blob, stage)
+    params = dict(pre_filter.params)
     params.pop("submission", None)  # prompt template, not a provider param
     params["output_schema"] = PREFILTER_VERDICT_SCHEMA
     # The config's criteria (mandatory params.instructions) is the system prompt;
@@ -301,12 +320,57 @@ def _stage_params(blob: AssessmentConfigBlob, stage: str) -> dict[str, Any]:
     return params
 
 
-def _stage_provider_model(blob: AssessmentConfigBlob, stage: str) -> tuple[str, str]:
+def stage_provider_model(blob: AssessmentConfigBlob, stage: str) -> tuple[str, str]:
     """Provider + model for a stage: each pre-filter uses its own; assessment uses the config's."""
-    if stage == ApiStage.TOPIC_RELEVANCE:
-        flt = _prefilter_for_stage(blob, stage)
-        return flt.provider, flt.params["model"]
-    return blob.assessment.provider, blob.assessment.params["model"]
+    if stage == PipelineStage.TOPIC_RELEVANCE:
+        pre_filter = _prefilter_for_stage(blob, stage)
+        return pre_filter.provider, pre_filter.params["model"]
+    assessment = _assessment_config(blob)
+    return assessment.provider, assessment.params["model"]
+
+
+def build_stage_requests(
+    *,
+    session: Session,
+    provider_name: str,
+    rows: list[dict[str, str]],
+    text_columns: list[str],
+    attachments: list[AssessmentAttachment],
+    prompt: str | None,
+    params: dict[str, Any],
+    organization_id: int,
+    project_id: int,
+    row_indices: list[int] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Provider-wire request per row plus the mapped provider params.
+
+    Shared by batch submission and RESPONSE, so both send identical requests.
+    """
+    # Resolve gs:// attachments to provider-reachable URLs before building the requests.
+    rows = rewrite_gcs_attachment_urls(
+        session=session,
+        rows=rows,
+        attachments=attachments,
+        llm_provider=provider_name,
+        project_id=project_id,
+        organization_id=organization_id,
+    )
+    if provider_name == LLMProvider.OPENAI:
+        mapped, _ = map_kaapi_to_openai_params(session=session, kaapi_params=params)
+        builder = build_openai_jsonl
+    elif provider_name in (
+        LLMProvider.GOOGLE,
+        LLMProvider.GOOGLE_AISTUDIO,
+        LLMProvider.GOOGLE_GCP,
+    ):
+        mapped, _ = map_kaapi_to_google_params(params)
+        builder = build_google_jsonl
+    elif provider_name == LLMProvider.ANTHROPIC:
+        mapped, _ = map_kaapi_to_anthropic_params(params)
+        builder = build_anthropic_jsonl
+    else:
+        raise ValueError(f"[build_stage_requests] Unsupported provider {provider_name}")
+    return builder(rows, text_columns, attachments, prompt, mapped, row_indices), mapped
 
 
 def _submit_provider_batch(
@@ -325,21 +389,20 @@ def _submit_provider_batch(
     description: str,
 ) -> BatchJob:
     """Build provider JSONL and submit it via the shared batch infra."""
-    # Resolve gs:// attachments to provider-reachable URLs before building JSONL.
-    rows = rewrite_gcs_attachment_urls(
+    jsonl, mapped = build_stage_requests(
         session=session,
+        provider_name=provider_name,
         rows=rows,
+        text_columns=text_columns,
         attachments=attachments,
-        llm_provider=provider_name,
-        project_id=project_id,
+        prompt=prompt,
+        params=params,
+        row_indices=row_indices,
         organization_id=organization_id,
+        project_id=project_id,
     )
 
     if provider_name == LLMProvider.OPENAI:
-        mapped, _ = map_kaapi_to_openai_params(session=session, kaapi_params=params)
-        jsonl = build_openai_jsonl(
-            rows, text_columns, attachments, prompt, mapped, row_indices
-        )
         provider: BatchProvider = OpenAIBatchProvider(
             client=get_openai_client(
                 session=session, org_id=organization_id, project_id=project_id
@@ -355,10 +418,6 @@ def _submit_provider_batch(
         LLMProvider.GOOGLE_AISTUDIO,
         LLMProvider.GOOGLE_GCP,
     ):
-        mapped, _ = map_kaapi_to_google_params(params)
-        jsonl = build_google_jsonl(
-            rows, text_columns, attachments, prompt, mapped, row_indices
-        )
         if provider_name == LLMProvider.GOOGLE_GCP:
             cred = _google_gcp_credential(
                 session=session,
@@ -377,10 +436,6 @@ def _submit_provider_batch(
             config = {"display_name": description, "model": f"models/{model}"}
 
     elif provider_name == LLMProvider.ANTHROPIC:
-        mapped, _ = map_kaapi_to_anthropic_params(params)
-        jsonl = build_anthropic_jsonl(
-            rows, text_columns, attachments, prompt, mapped, row_indices
-        )
         provider = AnthropicBatchProvider(
             client=get_anthropic_client(
                 session=session, org_id=organization_id, project_id=project_id
@@ -458,10 +513,44 @@ def _row_index(row_id: Any) -> int | None:
         return None
 
 
-def _err_str(error: Any) -> str:
-    if isinstance(error, dict):
-        return str(error.get("message") or error)
-    return str(error)
+def _empty_output_error(provider_name: str, response: dict[str, Any]) -> str:
+    """Why a successful response carried no text, from the provider's own stop fields."""
+    reason: str | None = None
+    if provider_name == LLMProvider.OPENAI:
+        refusal = next(
+            (
+                c.get("refusal")
+                for item in response.get("output") or []
+                if isinstance(item, dict)
+                for c in item.get("content") or []
+                if isinstance(c, dict) and c.get("type") == "refusal"
+            ),
+            None,
+        )
+        details = response.get("incomplete_details") or {}
+        reason = (
+            f"refusal: {refusal}"
+            if refusal
+            else details.get("reason") or response.get("status")
+        )
+    elif provider_name == LLMProvider.ANTHROPIC:
+        reason = response.get("stop_reason")
+    else:
+        feedback = (
+            response.get("promptFeedback") or response.get("prompt_feedback") or {}
+        )
+        candidate = (response.get("candidates") or [{}])[0]
+        reason = (
+            feedback.get("blockReason")
+            or feedback.get("block_reason")
+            or candidate.get("finishReason")
+            or candidate.get("finish_reason")
+        )
+    return format_provider_error(
+        provider_name,
+        code="empty_output",
+        message=f"the model returned no text (stop reason: {reason or 'not given'})",
+    )
 
 
 def _openai_output_text(output: Any) -> str:
@@ -481,12 +570,12 @@ def _openai_output_text(output: Any) -> str:
     return "".join(chunks)
 
 
-def _parse_one(result: dict[str, Any], provider_name: str) -> ParsedResult:
-    error = result.get("error")
+def parse_one(result: dict[str, Any], provider_name: str) -> ParsedResult:
+    error = result.get("error_raw") or result.get("error")
     if error:
         return {
             "output": None,
-            "error": _err_str(error),
+            "error": row_error(provider_name, error),
             "usage": None,
             "response_id": None,
         }
@@ -496,16 +585,33 @@ def _parse_one(result: dict[str, Any], provider_name: str) -> ParsedResult:
         status = response.get("status_code")
         body = response.get("body") or {}
         if status and status >= 400:
+            body_error = body.get("error") or {
+                "code": status,
+                "message": f"HTTP {status}",
+            }
             return {
                 "output": None,
-                "error": (body.get("error") or {}).get("message", f"status {status}"),
+                "error": error_from_payload(
+                    LLMProvider.OPENAI,
+                    {**body_error, "request_id": response.get("request_id")},
+                ),
                 "usage": None,
                 "response_id": body.get("id"),
             }
         text = body.get("output_text") or _openai_output_text(body.get("output"))
+        if not text and isinstance(body.get("error"), dict):
+            return {
+                "output": None,
+                "error": error_from_payload(
+                    LLMProvider.OPENAI,
+                    {**body["error"], "request_id": response.get("request_id")},
+                ),
+                "usage": body.get("usage"),
+                "response_id": body.get("id"),
+            }
         return {
             "output": text or None,
-            "error": None if text else "Empty response output",
+            "error": None if text else _empty_output_error(provider_name, body),
             "usage": body.get("usage"),
             "response_id": body.get("id"),
         }
@@ -519,7 +625,7 @@ def _parse_one(result: dict[str, Any], provider_name: str) -> ParsedResult:
         )
         return {
             "output": text or None,
-            "error": None if text else "Empty response",
+            "error": None if text else _empty_output_error(provider_name, response),
             "usage": response.get("usage"),
             "response_id": response.get("id"),
         }
@@ -533,7 +639,9 @@ def _parse_one(result: dict[str, Any], provider_name: str) -> ParsedResult:
         text = extract_text_from_response_dict(response) if response else None
         return {
             "output": text or None,
-            "error": None if text else "Empty response",
+            "error": None
+            if text
+            else _empty_output_error(provider_name, response or {}),
             "usage": None,
             "response_id": None,
         }
@@ -555,11 +663,11 @@ def parse_batch_results(
         idx = _row_index(result.get(BATCH_KEY) or result.get("key"))
         if idx is None:
             continue
-        parsed[idx] = _parse_one(result, provider_name)
+        parsed[idx] = parse_one(result, provider_name)
     return parsed
 
 
-def _parse_verdict(output: str | None) -> Verdict:
+def parse_verdict(output: str | None) -> Verdict:
     """Read a pre-filter verdict. Unparseable output fails open (verdict=True)."""
     if not output:
         return {"verdict": True, "reasoning": ""}
@@ -571,7 +679,7 @@ def _parse_verdict(output: str | None) -> Verdict:
         }
     except (json.JSONDecodeError, TypeError, AttributeError):
         logger.warning(
-            "[_parse_verdict] Unparseable verdict, failing open | output_len=%s",
+            "[parse_verdict] Unparseable verdict, failing open | output_len=%s",
             len(output),
         )
         return {"verdict": True, "reasoning": ""}
@@ -587,7 +695,7 @@ def _record_stage(
     verdicts: dict[str, Verdict] = {}
     passed_count = 0
     for idx, out in parsed.items():
-        verdict = _parse_verdict(out.get("output"))
+        verdict = parse_verdict(out.get("output"))
         verdicts[str(idx)] = verdict
         if verdict["verdict"]:
             passed_count += 1
@@ -645,10 +753,7 @@ def _submit_stage(
     from app.services.assessment.api.submission_store import open_submission_rows
 
     kind = _stage_kind(bag["pipeline"], stage)
-    input_columns = {
-        name: col.model_dump(exclude_none=True)
-        for name, col in blob.input_schema.items()
-    }
+    input_columns = blob.input_columns()
     text_columns, attachments = column_kinds(list(input_columns), input_columns)
     subset = _row_subset(bag, stage, kind, execution.total_items)
 
@@ -669,7 +774,7 @@ def _submit_stage(
     with open_submission_rows(session=session, assessment=assessment) as stream:
         rows = [row for idx, row in enumerate(stream) if idx in wanted]
 
-    provider_name, model = _stage_provider_model(blob, stage)
+    provider_name, model = stage_provider_model(blob, stage)
     batch_job = _submit_provider_batch(
         session=session,
         provider_name=provider_name,
@@ -677,8 +782,8 @@ def _submit_stage(
         rows=rows,
         text_columns=text_columns,
         attachments=attachments,
-        prompt=_stage_prompt(blob, stage),
-        params=_stage_params(blob, stage),
+        prompt=stage_prompt(blob, stage),
+        params=stage_params(blob, stage),
         row_indices=subset,
         organization_id=organization_id,
         project_id=project_id,
@@ -717,6 +822,55 @@ def error_file_entries(provider: BatchProvider, file_id: str) -> list[dict[str, 
     return entries
 
 
+def _fetch_failed_rows(
+    provider: BatchProvider, batch_job: BatchJob
+) -> list[dict[str, Any]] | None:
+    """Per-row results of a failed batch; None when nothing was readable."""
+    rows: list[dict[str, Any]] = []
+    reads = (
+        (batch_job.provider_output_file_id, provider.download_batch_results),
+        (
+            batch_job.provider_error_file_id,
+            lambda file_id: error_file_entries(provider, file_id),
+        ),
+    )
+    for file_id, read in reads:
+        if not file_id:
+            continue
+        try:
+            rows.extend(read(file_id))
+        except Exception:
+            logger.warning(
+                "[_fetch_failed_rows] Provider results unreadable | batch_job_id=%s | file_id=%s",
+                batch_job.id,
+                file_id,
+                exc_info=True,
+            )
+    return rows or None
+
+
+_REQUEST_ID = re.compile(r" \(request_id=[^)]*\)")
+
+
+def summarize_row_errors(stage: str, errors: dict[str, str], total: int) -> str:
+    """Run-level message: each distinct row error once, with how many rows hit it."""
+    counts: dict[str, int] = {}
+    for error in errors.values():
+        # Request ids differ per row; the rows' own errors keep them.
+        reason = _REQUEST_ID.sub("", error)
+        counts[reason] = counts.get(reason, 0) + 1
+    parts = [
+        f"{error} ({n} row{'s' if n != 1 else ''})"
+        for error, n in sorted(counts.items(), key=lambda kv: -kv[1])
+    ]
+    head = (
+        f"All {total} request(s) failed at stage '{stage}'"
+        if len(errors) >= total
+        else f"{len(errors)} of {total} request(s) failed at stage '{stage}'"
+    )
+    return f"{head}: {join_reasons(parts)}"
+
+
 def _poll_outcome(
     session: Session,
     provider: BatchProvider,
@@ -737,7 +891,9 @@ def _poll_outcome(
             or status_result.get("error_file_id")
             or status_result.get("error_message")
         ):
-            return "failed", None
+            # Nothing succeeded, but each row's reason is still in the provider results.
+            _record_job_reason(session, batch_job, status_result)
+            return "failed", _fetch_failed_rows(provider, batch_job)
         if batch_job.provider_output_file_id:
             results, _ = process_completed_batch(
                 session=session,
@@ -762,8 +918,22 @@ def _poll_outcome(
             return "completed", results
         return "processing", None  # output not ready yet
     if status in _FAILED_STATUSES:
-        return "failed", None
+        _record_job_reason(session, batch_job, status_result)
+        return "failed", _fetch_failed_rows(provider, batch_job)
     return "processing", None
+
+
+def _record_job_reason(
+    session: Session, batch_job: BatchJob, status_result: dict[str, Any]
+) -> None:
+    """Store the provider's own reason for a failed batch on this assessment's batch job."""
+    reason = job_failure_reason(batch_job.provider, status_result)
+    if reason and reason != batch_job.error_message:
+        update_batch_job(
+            session=session,
+            batch_job=batch_job,
+            batch_job_update=BatchJobUpdate(error_message=reason),
+        )
 
 
 def _finalize(
@@ -776,7 +946,7 @@ def _finalize(
     from app.services.assessment.api.result_files import finalize_result_files
     from app.services.assessment.api.results import build_result
 
-    bag["stage"] = ApiStage.ASSESSMENT.value
+    bag["stage"] = bag["pipeline"][-1]["stage"]
     bag["stage_status"] = StageStatus.COMPLETED.value
     api.save_execution_state(session=session, execution=execution, state=bag)
 
@@ -789,6 +959,16 @@ def _finalize(
     else:
         status = AssessmentStatus.COMPLETED
 
+    # A partly failed run keeps a null run-level error; its rows carry their own.
+    failure_message = None
+    if status == AssessmentStatus.FAILED:
+        row_errors = {
+            str(i): item.error for i, item in enumerate(result.items) if item.error
+        }
+        failure_message = summarize_row_errors(
+            bag["stage"], row_errors, len(result.items)
+        )
+        execution.error_message = failure_message
     api.update_status(session=session, obj=execution, status=status)
     api.update_status(session=session, obj=assessment, status=status)
     logger.info(
@@ -801,7 +981,11 @@ def _finalize(
 
     # Before the callback check: durability must not depend on a callback existing.
     finalize_result_files(
-        session=session, execution=execution, assessment=assessment, bag=bag
+        session=session,
+        execution=execution,
+        assessment=assessment,
+        bag=bag,
+        failure_message=failure_message,
     )
 
     callback_url = bag.get("callback_url")
@@ -812,8 +996,37 @@ def _finalize(
             result=result,
             callback_url=callback_url,
             request_metadata=bag.get("request_metadata"),
-            failure_message=None,
+            failure_message=failure_message,
         )
+
+
+def _submit_failed(
+    session: Session,
+    execution: AssessmentRun,
+    assessment: Assessment,
+    bag: BatchRunState,
+    blob: AssessmentConfigBlob,
+    stage: str,
+    exc: Exception,
+) -> dict[str, bool]:
+    """Fail the run with the provider's own reason for rejecting the submission."""
+    if isinstance(exc, (BatchSubmissionRejectedError, ValueError)):
+        message = str(exc)  # already written for the client
+    else:
+        # The config may be what failed, so resolving its provider must not raise here.
+        try:
+            provider_name = stage_provider_model(blob, stage)[0]
+        except Exception:
+            provider_name = bag.get("provider") or "provider"
+        message = describe_exception(provider_name, exc)
+        logger.error(
+            "[_submit_failed] Submission failed | execution_id=%s | stage=%s",
+            execution.id,
+            stage,
+            exc_info=exc,
+        )
+    _fail(session, execution, assessment, bag, message)
+    return {"requeue": False}
 
 
 def _fail(
@@ -827,6 +1040,10 @@ def _fail(
     from app.services.assessment.api.result_files import finalize_result_files
     from app.services.assessment.api.results import build_result
 
+    if not (message or "").strip():
+        # Never hand the client a failure with no reason; flag the code path that did.
+        logger.error("[_fail] Empty failure message | execution_id=%s", execution.id)
+        message = f"Stage '{bag.get('stage')}' failed and no reason was recorded"
     bag["stage_status"] = StageStatus.FAILED.value
     bag["error"] = message
     api.save_execution_state(session=session, execution=execution, state=bag)
@@ -906,8 +1123,15 @@ def _advance_or_finalize(
         )
         return {"requeue": True}
     except Exception as exc:
-        _fail(session, execution, assessment, bag, str(exc))
-        return {"requeue": False}
+        return _submit_failed(
+            session,
+            execution,
+            assessment,
+            bag,
+            blob,
+            nxt,
+            exc,
+        )
     if not submitted:
         bag["stage_status"] = StageStatus.COMPLETED.value
         api.save_execution_state(session=session, execution=execution, state=bag)
@@ -932,7 +1156,7 @@ def run_batch_stage(
     Idempotent: keyed off ``stage_status`` in the bag — a redelivery either re-polls
     the in-flight batch or re-submits a stage that was never dispatched.
     """
-    # Lazy (like callbacks/results below): result_files imports ApiStage from this module.
+    # Lazy (like callbacks/results below): result_files imports PipelineStage from this module.
     from app.services.assessment.api.result_files import record_stage_dump
     from app.services.assessment.api.submission_store import SubmissionUnavailableError
 
@@ -983,8 +1207,8 @@ def run_batch_stage(
         # invalid/old-shape blob). Route these to _fail so the client gets a terminal
         # callback instead of the run stranding in PROCESSING.
         try:
-            blob = AssessmentConfigBlob.model_validate(
-                _resolve_blob(session, execution, project_id)
+            blob = api.get_config_blob(
+                session=session, execution=execution, project_id=project_id
             )
         except Exception as exc:
             _fail(session, execution, assessment, bag, str(exc))
@@ -1013,10 +1237,15 @@ def run_batch_stage(
                 )
                 return {"requeue": True}
             except Exception as exc:
-                # Credential/provider/network errors from _submit_provider_batch, not
-                # just ValueError — all are terminal for this run.
-                _fail(session, execution, assessment, bag, str(exc))
-                return {"requeue": False}
+                return _submit_failed(
+                    session,
+                    execution,
+                    assessment,
+                    bag,
+                    blob,
+                    stage,
+                    exc,
+                )
             if not submitted:
                 # Empty subset (all rows gated out): the stage is done — advance/finalize
                 # rather than re-submitting a PENDING stage forever.
@@ -1068,13 +1297,28 @@ def run_batch_stage(
         if outcome == "processing":
             return {"requeue": True}
         if outcome == "failed":
-            _fail(
-                session,
-                execution,
-                assessment,
-                bag,
-                batch_job.error_message or f"Stage {stage} batch failed",
-            )
+            message = batch_job.error_message or f"Stage {stage} batch failed"
+            if results:
+                parsed = parse_batch_results(results, bag["provider"])
+                stage_errors = {
+                    str(idx): out["error"]
+                    for idx, out in parsed.items()
+                    if out.get("error")
+                }
+                if stage_errors:
+                    kind = _stage_kind(bag["pipeline"], stage)
+                    subset = _row_subset(bag, stage, kind, execution.total_items)
+                    for idx in subset:
+                        if idx not in parsed:
+                            stage_errors[str(idx)] = MISSING_RESULT_ERROR
+                    bag.setdefault("stage_errors", {})[stage] = stage_errors
+                    message = summarize_row_errors(stage, stage_errors, len(subset))
+                    update_batch_job(
+                        session=session,
+                        batch_job=batch_job,
+                        batch_job_update=BatchJobUpdate(error_message=message),
+                    )
+            _fail(session, execution, assessment, bag, message)
             return {"requeue": False}
 
         # outcome == "completed"
@@ -1088,6 +1332,10 @@ def run_batch_stage(
             error = out.get("error")
             if error:
                 stage_errors[str(idx)] = error
+        # A row absent from both the output and the error file would otherwise look clean.
+        for idx in _row_subset(bag, stage, kind, execution.total_items):
+            if idx not in parsed:
+                stage_errors[str(idx)] = MISSING_RESULT_ERROR
         bag.setdefault("stage_errors", {})[stage] = stage_errors
 
         bag.setdefault("stage_output_urls", {})[stage] = batch_job.raw_output_url
@@ -1110,20 +1358,3 @@ def run_batch_stage(
             organization_id=organization_id,
             project_id=project_id,
         )
-
-
-def _resolve_blob(
-    session: Session, execution: AssessmentRun, project_id: int
-) -> dict[str, Any]:
-    """Fetch the execution's stored ASSESSMENT config_blob dict for re-parsing."""
-    from app.crud.config.version import ConfigVersionCrud
-    from app.models.config.config import ConfigTag
-
-    version_crud = ConfigVersionCrud(
-        session=session,
-        config_id=execution.config_id,
-        project_id=project_id,
-        tag=ConfigTag.ASSESSMENT,
-    )
-    version = version_crud.exists_or_raise(version_number=execution.config_version)
-    return version.config_blob

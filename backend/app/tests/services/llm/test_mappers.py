@@ -5,8 +5,14 @@ Tests the transformation of Kaapi-abstracted parameters to provider-native forma
 Covers real-world scenarios, edge cases, and provider-specific requirements.
 """
 
+import pytest
 from sqlmodel import Session
 
+from app.crud.model_config import is_reasoning_model
+from app.models.llm.constants import (
+    DEFAULT_ELEVENLABS_TTS_MODEL,
+    DEFAULT_TEXT_MODELS,
+)
 from app.models.llm.request import (
     NativeCompletionConfig,
     STTLLMParams,
@@ -16,6 +22,7 @@ from app.models.llm.request import (
 )
 from app.services.llm.mappers import (
     _convert_json_schema_to_google,
+    _ensure_anthropic_strict_schema,
     _ensure_openai_strict_schema,
     _strip_additional_properties,
     bcp47_to_elevenlabs_lang,
@@ -27,11 +34,42 @@ from app.services.llm.mappers import (
     transform_kaapi_config_to_native,
     voice_to_id,
 )
-import pytest
 
 
 class TestMapKaapiToOpenAIParams:
     """Test cases for map_kaapi_to_openai_params function."""
+
+    def test_omitted_model_maps_against_the_resolved_default(self, db: Session):
+        """An omitted model still runs on the default, so reasoning support must be
+        decided from the resolved default rather than from a bare None."""
+        result, warnings = map_kaapi_to_openai_params(
+            session=db, kaapi_params={"effort": "high", "temperature": 0.7}
+        )
+
+        assert result["model"] == DEFAULT_TEXT_MODELS["openai"]
+        assert result["reasoning"] == {"effort": "high"}
+        assert "temperature" not in result
+        assert any("temperature" in warning for warning in warnings)
+
+    def test_default_model_suppresses_sampling_params(self, db: Session):
+        """The default moved from a temperature model to a reasoning one, so a caller
+        still sending temperature/top_p must have both dropped, not forwarded."""
+        result, warnings = map_kaapi_to_openai_params(
+            session=db, kaapi_params={"temperature": 0.7, "top_p": 0.9}
+        )
+
+        assert result["model"] == DEFAULT_TEXT_MODELS["openai"]
+        assert "temperature" not in result
+        assert "top_p" not in result
+        assert any("temperature" in warning for warning in warnings)
+        assert any("top_p" in warning for warning in warnings)
+
+    def test_default_model_is_reasoning_capable(self, db: Session):
+        """Guards the premise of the two tests above: if the OpenAI default ever moves
+        back to a sampling model, they would pass for the wrong reason."""
+        assert is_reasoning_model(
+            session=db, provider="openai", model_name=DEFAULT_TEXT_MODELS["openai"]
+        )
 
     def test_basic_model_mapping(self, db: Session):
         """Test basic model parameter mapping."""
@@ -210,7 +248,6 @@ class TestMapKaapiToGoogleParams:
 
         assert result == {
             "model": "gemini-2.5-pro",
-            "temperature": 0.7,
             "video_part_config": {"videoMetadata": {"fps": 1.0}},
             "media_resolution": "MEDIA_RESOLUTION_LOW",
         }
@@ -228,7 +265,7 @@ class TestMapKaapiToGoogleParams:
 
         assert result["model"] == "gemini-2.5-pro"
         assert result["reasoning"] == "high"
-        assert result["temperature"] == 0.5
+        assert "temperature" not in result
         assert warnings == []
 
     def test_text_completion_knowledge_base_passthrough(self):
@@ -271,8 +308,29 @@ class TestMapKaapiToGoogleParams:
             kaapi_params.model_dump(exclude_none=True), completion_type="text"
         )
 
-        assert result["top_p"] == 0.8
+        assert "top_p" not in result
         assert result["max_output_tokens"] == 512
+        assert warnings == []
+
+    def test_text_completion_temperature_and_top_p_dropped_silently(self):
+        kaapi_params = TextLLMParams(model="gemini-2.5-pro", temperature=0.0, top_p=0.5)
+
+        result, warnings = map_kaapi_to_google_params(
+            kaapi_params.model_dump(exclude_none=True), completion_type="text"
+        )
+
+        assert "temperature" not in result
+        assert "top_p" not in result
+        assert warnings == []
+
+    def test_stt_completion_drops_temperature_silently(self):
+        kaapi_params = STTLLMParams(model="gemini-2.5-pro", temperature=0.3)
+
+        result, warnings = map_kaapi_to_google_params(
+            kaapi_params.model_dump(exclude_none=True), completion_type="stt"
+        )
+
+        assert "temperature" not in result
         assert warnings == []
 
     def test_text_completion_thinking_level_maps_to_thinking_config(self):
@@ -336,9 +394,8 @@ class TestMapKaapiToGoogleParams:
 
         assert result["model"] == "gemini-2.5-pro"
         assert result["voice"] == "Orus"
-        assert (
-            result["language"] == "en"
-        )  # Mapped from en-IN to en via BCP47_LOCALE_TO_GEMINI_LANG
+        # Full locale is kept: collapsing en-IN to "en" loses the Indian accent.
+        assert result["language"] == "en-IN"
         assert result["response_format"] == "wav"  # Default
         assert warnings == []
 
@@ -400,12 +457,12 @@ class TestMapKaapiToGoogleParams:
         assert "language" not in result  # Not set = auto-detect
         assert warnings == []
 
-    def test_tts_unsupported_language_warns_and_auto_detects(self):
-        """Test TTS with unsupported language generates warning and uses auto-detect."""
+    @pytest.mark.parametrize("language", ["fr-FR", "as-IN"])
+    def test_tts_unsupported_language_falls_back_to_auto_detect(self, language):
         kaapi_params = TTSLLMParams(
             model="gemini-2.5-pro",
             voice="Kore",
-            language="fr-FR",  # French not in BCP47_LOCALE_TO_GEMINI_LANG
+            language=language,
         )
 
         result, warnings = map_kaapi_to_google_params(
@@ -414,14 +471,36 @@ class TestMapKaapiToGoogleParams:
 
         assert result["model"] == "gemini-2.5-pro"
         assert result["voice"] == "Kore"
-        assert result["response_format"] == "wav"  # Default
-        assert "language" not in result  # Not set, falls back to auto-detect
-        assert len(warnings) == 1
-        assert "Unsupported language 'fr-FR'" in warnings[0]
-        assert "auto-detect" in warnings[0]
+        assert result["response_format"] == "wav"
+        assert "language" not in result
+        assert warnings == [
+            f"Unsupported language '{language}' for Gemini TTS, using auto-detect"
+        ]
 
-    def test_tts_supported_language_maps_correctly(self):
-        """Test TTS with supported BCP-47 language maps to Gemini language code."""
+    def test_tts_odia_maps_to_standard_locale(self):
+        # Kaapi's canonical Odia tag is the non-standard od-IN.
+        kaapi_params = TTSLLMParams(
+            model="gemini-2.5-pro", voice="Kore", language="odia"
+        )
+
+        result, warnings = map_kaapi_to_google_params(
+            kaapi_params.model_dump(exclude_none=True), completion_type="tts"
+        )
+
+        assert result["language"] == "or-IN"
+        assert warnings == []
+
+    def test_tts_without_language_leaves_it_unset(self):
+        kaapi_params = TTSLLMParams(model="gemini-2.5-pro", voice="Kore")
+
+        result, warnings = map_kaapi_to_google_params(
+            kaapi_params.model_dump(exclude_none=True), completion_type="tts"
+        )
+
+        assert "language" not in result
+        assert warnings == []
+
+    def test_tts_indic_language_keeps_full_locale(self):
         kaapi_params = TTSLLMParams(
             model="gemini-2.5-pro", voice="Kore", language="hi-IN"
         )
@@ -432,9 +511,7 @@ class TestMapKaapiToGoogleParams:
 
         assert result["model"] == "gemini-2.5-pro"
         assert result["voice"] == "Kore"
-        assert (
-            result["language"] == "hi"
-        )  # BCP47_LOCALE_TO_GEMINI_LANG maps hi-IN -> hi
+        assert result["language"] == "hi-IN"
         assert result["response_format"] == "wav"  # Default
         assert warnings == []
 
@@ -898,7 +975,7 @@ class TestMapKaapiToElevenlabsParams:
             kaapi_params, completion_type="tts"
         )
 
-        assert result["model_id"] == "eleven_v3"
+        assert result["model_id"] == DEFAULT_ELEVENLABS_TTS_MODEL
         assert result["voice_id"] == "EXAVITQu4vr4xnSDxMaL"
         assert result["language_code"] == "en"
         assert warnings == []
@@ -971,7 +1048,7 @@ class TestMapKaapiToAnthropicParams:
         default when caller omits it."""
         result, warnings = map_kaapi_to_anthropic_params({})
 
-        assert result == {"model": "claude-sonnet-4-6"}
+        assert result == {"model": DEFAULT_TEXT_MODELS["anthropic"]}
         assert warnings == []
 
     def test_max_output_tokens_renamed_to_max_tokens(self):
@@ -1088,6 +1165,44 @@ class TestMapKaapiToAnthropicParams:
         )
         assert len(warnings) == 1
 
+    def test_output_schema_is_reduced_to_the_anthropic_subset(self):
+        result, warnings = map_kaapi_to_anthropic_params(
+            {
+                "model": "claude-sonnet-4-6",
+                "output_schema": {
+                    "type": "object",
+                    "properties": {
+                        "score": {"type": "integer", "minimum": 0, "maximum": 10},
+                        "tags": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 3,
+                        },
+                    },
+                },
+            }
+        )
+
+        schema = result["output_config"]["format"]["schema"]
+        assert result["output_config"]["format"]["type"] == "json_schema"
+        assert schema == {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["score", "tags"],
+            "properties": {
+                "score": {
+                    "type": "integer",
+                    "description": "minimum: 0, maximum: 10",
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                },
+            },
+        }
+        assert warnings == []
+
 
 class TestSchemaHelpers:
     """Schema shaping shared by the OpenAI, Anthropic and Gemini mappers."""
@@ -1166,6 +1281,230 @@ class TestSchemaHelpers:
         assert result["propertyOrdering"] == ["a", "b"]
 
 
+class TestEnsureAnthropicStrictSchema:
+    """Reduction of a stored OpenAI-strict schema to Anthropic's supported keyword subset."""
+
+    def test_unsupported_numeric_and_string_constraints_are_stripped(self):
+        result = _ensure_anthropic_strict_schema(
+            {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 2, "maxLength": 40},
+                    "score": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 10,
+                        "exclusiveMinimum": 0,
+                        "exclusiveMaximum": 11,
+                        "multipleOf": 2,
+                    },
+                },
+            }
+        )
+
+        assert result["properties"]["name"] == {
+            "type": "string",
+            "description": "minLength: 2, maxLength: 40",
+        }
+        assert result["properties"]["score"] == {
+            "type": "integer",
+            "description": (
+                "minimum: 0, maximum: 10, exclusiveMinimum: 0, "
+                "exclusiveMaximum: 11, multipleOf: 2"
+            ),
+        }
+
+    def test_unsupported_array_and_object_cardinality_keywords_are_stripped(self):
+        result = _ensure_anthropic_strict_schema(
+            {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 3,
+                "properties": {
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 5,
+                        "uniqueItems": True,
+                        "minContains": 1,
+                        "maxContains": 2,
+                    }
+                },
+            }
+        )
+
+        assert result["properties"]["tags"] == {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "maxItems: 5, uniqueItems: true, minContains: 1, maxContains: 2",
+        }
+        assert "minProperties" not in result
+        assert "maxProperties" not in result
+
+    def test_not_keyword_is_stripped(self):
+        result = _ensure_anthropic_strict_schema(
+            {"type": "string", "not": {"const": "forbidden"}}
+        )
+
+        assert result == {
+            "type": "string",
+            "description": 'not: {"const": "forbidden"}',
+        }
+
+    def test_one_of_becomes_any_of(self):
+        result = _ensure_anthropic_strict_schema(
+            {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+        )
+
+        assert result == {"anyOf": [{"type": "string"}, {"type": "integer"}]}
+
+    def test_one_of_is_dropped_when_any_of_already_present(self):
+        result = _ensure_anthropic_strict_schema(
+            {
+                "anyOf": [{"type": "string"}],
+                "oneOf": [{"type": "integer"}],
+            }
+        )
+
+        assert result == {"anyOf": [{"type": "string"}]}
+
+    def test_supported_string_format_survives_unsupported_one_dropped(self):
+        result = _ensure_anthropic_strict_schema(
+            {
+                "type": "object",
+                "properties": {
+                    "when": {"type": "string", "format": "date-time"},
+                    "who": {"type": "string", "format": "email"},
+                    "colour": {"type": "string", "format": "hex-colour"},
+                },
+            }
+        )
+
+        assert result["properties"]["when"]["format"] == "date-time"
+        assert result["properties"]["who"]["format"] == "email"
+        assert "format" not in result["properties"]["colour"]
+
+    def test_min_items_above_one_is_clamped(self):
+        result = _ensure_anthropic_strict_schema(
+            {"type": "array", "items": {"type": "string"}, "minItems": 4}
+        )
+
+        assert result["minItems"] == 1
+
+    @pytest.mark.parametrize("min_items", [0, 1])
+    def test_min_items_within_range_is_untouched(self, min_items: int):
+        result = _ensure_anthropic_strict_schema(
+            {"type": "array", "items": {"type": "string"}, "minItems": min_items}
+        )
+
+        assert result["minItems"] == min_items
+
+    def test_objects_forbid_extras_and_require_every_property(self):
+        result = _ensure_anthropic_strict_schema(
+            {
+                "type": "object",
+                "required": ["score"],
+                "properties": {"score": {"type": "integer"}, "reason": {}},
+            }
+        )
+
+        assert result["additionalProperties"] is False
+        assert result["required"] == ["score", "reason"]
+
+    def test_non_object_schema_gains_no_additional_properties(self):
+        assert "additionalProperties" not in _ensure_anthropic_strict_schema(
+            {"type": "string"}
+        )
+
+    def test_rules_apply_inside_nested_objects_and_array_items(self):
+        result = _ensure_anthropic_strict_schema(
+            {
+                "type": "object",
+                "properties": {
+                    "address": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string", "minLength": 1}},
+                    },
+                    "rows": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"n": {"type": "integer", "maximum": 9}},
+                        },
+                    },
+                },
+            }
+        )
+
+        address = result["properties"]["address"]
+        assert address["additionalProperties"] is False
+        assert address["properties"]["city"] == {
+            "type": "string",
+            "description": "minLength: 1",
+        }
+
+        items = result["properties"]["rows"]["items"]
+        assert items["additionalProperties"] is False
+        assert items["required"] == ["n"]
+        assert items["properties"]["n"] == {
+            "type": "integer",
+            "description": "maximum: 9",
+        }
+
+    def test_rules_apply_inside_any_of_and_all_of_branches(self):
+        result = _ensure_anthropic_strict_schema(
+            {
+                "anyOf": [
+                    {"type": "object", "properties": {"a": {"type": "string"}}},
+                ],
+                "allOf": [
+                    {"type": "object", "properties": {"b": {"type": "string"}}},
+                ],
+            }
+        )
+
+        assert result["anyOf"][0]["additionalProperties"] is False
+        assert result["anyOf"][0]["required"] == ["a"]
+        assert result["allOf"][0]["additionalProperties"] is False
+        assert result["allOf"][0]["required"] == ["b"]
+
+    @pytest.mark.parametrize("keyword", ["$defs", "definitions"])
+    def test_rules_apply_inside_definitions(self, keyword: str):
+        result = _ensure_anthropic_strict_schema(
+            {
+                keyword: {
+                    "Item": {
+                        "type": "object",
+                        "properties": {"label": {"type": "string", "maxLength": 3}},
+                    }
+                },
+                "type": "object",
+                "properties": {"item": {"$ref": f"#/{keyword}/Item"}},
+            }
+        )
+
+        item = result[keyword]["Item"]
+        assert item["additionalProperties"] is False
+        assert item["required"] == ["label"]
+        assert item["properties"]["label"] == {
+            "type": "string",
+            "description": "maxLength: 3",
+        }
+
+    def test_input_schema_is_not_mutated(self):
+        schema = {
+            "type": "object",
+            "properties": {"name": {"type": "string", "minLength": 2}},
+        }
+
+        _ensure_anthropic_strict_schema(schema)
+
+        assert schema == {
+            "type": "object",
+            "properties": {"name": {"type": "string", "minLength": 2}},
+        }
+
+
 class TestTransformGoogleVertexRouting:
     """Routing contract for the ``google`` provider (which executes via
     Vertex AI)."""
@@ -1186,9 +1525,7 @@ class TestTransformGoogleVertexRouting:
         assert native_config.provider == "google-native"
         assert native_config.params["model"] == "gemini-2.5-pro"
 
-    def test_unsupported_language_emits_warning(self, db: Session):
-        """Languages not in BCP47_LOCALE_TO_GEMINI_LANG fall back to auto-detect
-        and surface a warning, rather than silently being dropped."""
+    def test_unlisted_language_falls_back_to_auto_detect(self, db: Session):
         kaapi_config = build_kaapi_completion_config(
             provider="google",
             type="tts",
@@ -1203,9 +1540,10 @@ class TestTransformGoogleVertexRouting:
         )
 
         assert native_config.provider == "google-native"
-        assert "language" not in native_config.params  # dropped
-        assert len(warnings) == 1
-        assert "xx-YY" in warnings[0]
+        assert "language" not in native_config.params
+        assert warnings == [
+            "Unsupported language 'xx-YY' for Gemini TTS, using auto-detect"
+        ]
 
 
 class TestTransformGoogleGCPRouting:
@@ -1424,7 +1762,7 @@ class TestTransformKaapiConfigToNative:
         assert result.provider == "google-aistudio-native"
         assert result.type == "text"
         assert result.params["model"] == "gemini-2.5-pro"
-        assert result.params["temperature"] == 0.7
+        assert "temperature" not in result.params
         assert result.params["reasoning"] == "high"
         assert warnings == []
 
@@ -1468,7 +1806,7 @@ class TestTransformKaapiConfigToNative:
         assert result.type == "tts"
         assert result.params["model"] == "gemini-2.5-flash-preview-tts"
         assert result.params["voice"] == "Kore"
-        assert result.params["language"] == "hi"  # Mapped from hi-IN
+        assert result.params["language"] == "hi-IN"
         assert result.params["response_format"] == "wav"  # Default
         assert warnings == []
 

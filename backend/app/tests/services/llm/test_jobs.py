@@ -1,17 +1,19 @@
+import httpx
 import pytest
+from fastapi import HTTPException
 from unittest.mock import patch, MagicMock
 from uuid import UUID, uuid4
 
 from celery.exceptions import SoftTimeLimitExceeded
 from gevent import Timeout
 
-from fastapi import HTTPException
+
 from sqlmodel import Session, select
 
 from app.crud import JobCrud
 from app.crud.config import ConfigVersionCrud
 from app.utils import APIResponse
-from app.models import ConfigVersion, JobStatus, JobType
+from app.models import ConfigVersion, JobStatus, JobType, WebhookResourceTypeEnum
 from app.models.llm import (
     LLMCallRequest,
     NativeCompletionConfig,
@@ -35,10 +37,14 @@ from app.services.llm.jobs import (
     handle_job_error,
     execute_job,
     execute_chain_job,
+    execute_llm_call,
     resolve_config_blob,
+    _post_to_proxy,
 )
 from app.tests.utils.utils import get_project
 from app.tests.utils.test_data import create_test_config
+
+pytestmark = pytest.mark.usefixtures("no_retry_backoff")
 
 VALIDATOR_CONFIG_ID_1 = "00000000-0000-0000-0000-000000000001"
 VALIDATOR_CONFIG_ID_2 = "00000000-0000-0000-0000-000000000002"
@@ -99,10 +105,8 @@ class TestStartJob:
             with pytest.raises(HTTPException) as exc_info:
                 start_job(db, llm_call_request, project.id, project.organization_id)
 
-            assert exc_info.value.status_code == 500
-            assert "Internal server error while executing LLM call" in str(
-                exc_info.value.detail
-            )
+            assert exc_info.value.status_code == 503
+            assert "Could not queue the LLM call" in str(exc_info.value.detail)
 
     def test_start_job_exception_during_job_creation(
         self, db: Session, llm_call_request: LLMCallRequest
@@ -164,6 +168,51 @@ class TestHandleJobError:
             assert result["success"] is False
             assert result["error"] == callback_response.error
             assert result["data"] is None
+
+    def test_handle_job_error_forwards_request_metadata(self, db: Session):
+        job = JobCrud(session=db).create(job_type=JobType.LLM_API, trace_id="t")
+        db.commit()
+
+        with (
+            patch("app.services.llm.jobs.Session") as mock_session_class,
+            patch("app.services.llm.jobs.send_callback") as mock_send_callback,
+        ):
+            mock_session_class.return_value.__enter__.return_value = db
+            handle_job_error(
+                job_id=job.id,
+                callback_url="https://example.com/callback",
+                callback_response=APIResponse.failure_response(error="boom"),
+                request_metadata={"tracking_id": "track-1"},
+            )
+
+        assert mock_send_callback.call_args.kwargs["request_metadata"] == {
+            "tracking_id": "track-1"
+        }
+        assert (
+            mock_send_callback.call_args.kwargs["resource_type"]
+            == WebhookResourceTypeEnum.LLM_CALL
+        )
+
+    def test_handle_job_error_forwards_resource_type(self, db: Session):
+        job = JobCrud(session=db).create(job_type=JobType.LLM_CHAIN, trace_id="t")
+        db.commit()
+
+        with (
+            patch("app.services.llm.jobs.Session") as mock_session_class,
+            patch("app.services.llm.jobs.send_callback") as mock_send_callback,
+        ):
+            mock_session_class.return_value.__enter__.return_value = db
+            handle_job_error(
+                job_id=job.id,
+                callback_url="https://example.com/callback",
+                callback_response=APIResponse.failure_response(error="boom"),
+                resource_type=WebhookResourceTypeEnum.LLM_CHAIN,
+            )
+
+        assert (
+            mock_send_callback.call_args.kwargs["resource_type"]
+            == WebhookResourceTypeEnum.LLM_CHAIN
+        )
 
     def test_handle_job_error_without_callback_url(self, db: Session):
         """Test handle_job_error updates job when no callback URL provided."""
@@ -549,6 +598,61 @@ class TestExecuteJob:
         assert result["data"]["response"]["provider"] == "proxy"
         assert result["data"]["response"]["model"] == "gpt-5"
         assert result["data"]["usage"]["total_tokens"] == 18
+
+    @pytest.mark.parametrize(
+        "record_call", [False, True], ids=["fast_eval", "recorded"]
+    )
+    def test_proxy_call_holds_no_transaction_during_request(
+        self, db, job_env, job_for_execution, record_call
+    ):
+        """The proxy request and its retry backoff must not pin a pooled connection."""
+        project = get_project(db)
+        in_transaction_during_request: list[bool] = []
+
+        def read_credentials(**kwargs):
+            # The real lookup is a SELECT, which opens the read transaction.
+            db.exec(select(1))
+            return {"api_key": "tap-token"}
+
+        def fake_post(url, api_key, input_text):
+            in_transaction_during_request.append(db.in_transaction())
+            return {
+                "id": "resp_abc",
+                "model": "gpt-5",
+                "output": [{"content": [{"type": "output_text", "text": "ok"}]}],
+                "usage": {},
+            }
+
+        with (
+            patch(
+                "app.services.llm.jobs.get_provider_credential",
+                side_effect=read_credentials,
+            ),
+            patch("app.services.llm.jobs._post_to_proxy", side_effect=fake_post),
+        ):
+            result = execute_llm_call(
+                config=LLMCallConfig(
+                    blob={
+                        "completion": {
+                            "type": "proxy",
+                            "provider": None,
+                            "params": {
+                                "client_llm_url": "https://api.tap.example/v1/predictions"
+                            },
+                        }
+                    }
+                ),
+                query=QueryParams(input="Brief overview of land rights."),
+                job_id=job_for_execution.id,
+                project_id=project.id,
+                organization_id=project.organization_id,
+                request_metadata=None,
+                langfuse_credentials=None,
+                record_call=record_call,
+            )
+
+        assert result.error is None
+        assert in_transaction_during_request == [False]
 
     def test_proxy_config_missing_credentials_fails(
         self, db, job_env, job_for_execution
@@ -1517,6 +1621,60 @@ class TestExecuteJob:
         assert validators[0]["input_text"] == unsafe_input
         assert validators[0]["output_text"] == sanitized_input
 
+    @pytest.mark.parametrize(
+        "guardrail_response",
+        [
+            {
+                "success": True,
+                "bypassed": False,
+                "data": {"safe_text": "[REDACTED]", "rephrase_needed": False},
+            },
+            {"success": False, "error": "Unsafe content detected"},
+        ],
+        ids=["delivered", "blocked"],
+    )
+    def test_webhook_log_gets_client_metadata_not_guardrail_merged(
+        self, db, job_env, job_for_execution, guardrail_response
+    ):
+        env = job_env
+        env["provider"].execute.return_value = (env["mock_llm_response"], None)
+
+        with (
+            patch(
+                "app.services.llm.guardrails.run_guardrails_validation",
+                return_value=guardrail_response,
+            ),
+            patch(
+                "app.services.llm.guardrails.list_validators_config",
+                return_value=([{"type": "pii_remover", "stage": "input"}], []),
+            ),
+        ):
+            request_data = {
+                "query": {"input": "My card is 4111 1111 1111 1111"},
+                "config": {
+                    "blob": {
+                        "completion": {
+                            "provider": "openai-native",
+                            "type": "text",
+                            "params": {"model": "gpt-4o"},
+                        },
+                        "input_guardrails": [
+                            {"validator_config_id": VALIDATOR_CONFIG_ID_1}
+                        ],
+                        "output_guardrails": [],
+                    }
+                },
+                "include_guardrail_metadata": True,
+                "request_metadata": {"tracking_id": "track-789"},
+                "callback_url": "https://example.com/callback",
+            }
+            self._execute_job(job_for_execution, db, request_data)
+
+        kwargs = env["send_callback"].call_args.kwargs
+        # The echoed payload carries the guardrail merge; webhook_log must not.
+        assert "input_guardrail" in kwargs["data"]["metadata"]
+        assert kwargs["request_metadata"] == {"tracking_id": "track-789"}
+
     def test_guardrails_metadata_omitted_by_default(
         self, db, job_env, job_for_execution
     ):
@@ -2443,10 +2601,8 @@ class TestStartChainJob:
             with pytest.raises(HTTPException) as exc_info:
                 start_chain_job(db, chain_request, project.id, project.organization_id)
 
-            assert exc_info.value.status_code == 500
-            assert "Internal server error while executing LLM chain job" in str(
-                exc_info.value.detail
-            )
+            assert exc_info.value.status_code == 503
+            assert "Could not queue the LLM chain job" in str(exc_info.value.detail)
 
 
 class TestExecuteChainJob:
@@ -2547,6 +2703,11 @@ class TestExecuteChainJob:
             result = self._execute_chain_job(chain_request_data)
 
             assert result["success"] is False
+            assert mock_handle_error.call_args.kwargs["chain_id"] is None
+            assert (
+                mock_handle_error.call_args.kwargs["resource_type"]
+                == WebhookResourceTypeEnum.LLM_CHAIN
+            )
 
     def test_chain_status_updated_to_failed_on_error(self, chain_request_data):
         chain_id = uuid4()
@@ -2997,3 +3158,41 @@ class TestResolveConfigBlob:
         assert error_kaapi is None
         assert isinstance(resolved_kaapi.completion, KaapiTextCompletionConfig)
         assert resolved_kaapi.completion.provider == "openai"
+
+
+class TestPostToProxyRetry:
+    URL = "https://proxy.example/v1/predict"
+
+    def _post(self, *outcomes: int | Exception) -> tuple[dict | Exception, int]:
+        request = httpx.Request("POST", self.URL)
+        side_effect = [
+            httpx.Response(o, json={"ok": o}, request=request)
+            if isinstance(o, int)
+            else o
+            for o in outcomes
+        ]
+        with patch.object(httpx.Client, "post", side_effect=side_effect) as post:
+            try:
+                result: dict | Exception = _post_to_proxy(self.URL, "key", "hi")
+            except httpx.HTTPError as e:
+                result = e
+        return result, post.call_count
+
+    def test_recovers_from_connect_error_and_5xx(self) -> None:
+        result, calls = self._post(httpx.ConnectError("refused"), 502, 200)
+
+        assert result == {"ok": 200}
+        assert calls == 3
+
+    def test_read_timeout_is_not_retried(self) -> None:
+        result, calls = self._post(httpx.ReadTimeout("slow"), 200)
+
+        assert isinstance(result, httpx.ReadTimeout)
+        assert calls == 1
+
+    def test_4xx_is_not_retried(self) -> None:
+        result, calls = self._post(400, 200)
+
+        assert isinstance(result, httpx.HTTPStatusError)
+        assert result.response.status_code == 400
+        assert calls == 1

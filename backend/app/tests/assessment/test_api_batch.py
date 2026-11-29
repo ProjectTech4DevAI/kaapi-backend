@@ -27,24 +27,25 @@ from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
 from app.services.assessment.api import batch as batch_service
 from app.services.assessment.api.batch import (
-    ApiStage,
+    MISSING_RESULT_ERROR,
+    PipelineStage,
     StageKind,
     _build_batch_provider,
-    _err_str,
     _fail,
     _finalize,
     _openai_output_text,
-    _parse_one,
-    _parse_verdict,
+    parse_one,
+    parse_verdict,
     _poll_outcome,
     _prefilter_for_stage,
     _record_stage,
     _row_index,
     _row_subset,
     _stage_kind,
-    _stage_params,
-    _stage_prompt,
-    _stage_provider_model,
+    stage_params,
+    stage_prompt,
+    stage_provider_model,
+    _submit_failed,
     _submit_provider_batch,
     _submit_stage,
     build_pipeline,
@@ -53,6 +54,7 @@ from app.services.assessment.api.batch import (
     next_stage,
     parse_batch_results,
     run_batch_stage,
+    summarize_row_errors,
 )
 from app.services.assessment.api.results import build_result
 from app.tests.utils.auth import get_user_test_auth_context
@@ -145,17 +147,20 @@ class TestIsSupportedProvider:
 
 class TestBuildPipeline:
     def test_none_prefilters_is_assessment_only(self) -> None:
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         assert pipeline == [
-            {"stage": ApiStage.ASSESSMENT.value, "kind": StageKind.ASSESSMENT.value}
+            {
+                "stage": PipelineStage.ASSESSMENT.value,
+                "kind": StageKind.ASSESSMENT.value,
+            }
         ]
 
     def test_gate_precedes_assessment(self) -> None:
         blob = _blob(topic_relevance=True)  # stop_on_fail=True -> GATE
-        pipeline = build_pipeline(blob.pre_filters)
+        pipeline = build_pipeline(blob)
         assert [s["stage"] for s in pipeline] == [
-            ApiStage.TOPIC_RELEVANCE.value,
-            ApiStage.ASSESSMENT.value,
+            PipelineStage.TOPIC_RELEVANCE.value,
+            PipelineStage.ASSESSMENT.value,
         ]
         assert [s["kind"] for s in pipeline] == [
             StageKind.GATE.value,
@@ -164,10 +169,10 @@ class TestBuildPipeline:
 
     def test_passthrough_precedes_assessment(self) -> None:
         blob = _blob(topic_relevance=False)  # stop_on_fail=False -> PASS_THROUGH
-        pipeline = build_pipeline(blob.pre_filters)
+        pipeline = build_pipeline(blob)
         assert [s["stage"] for s in pipeline] == [
-            ApiStage.TOPIC_RELEVANCE.value,
-            ApiStage.ASSESSMENT.value,
+            PipelineStage.TOPIC_RELEVANCE.value,
+            PipelineStage.ASSESSMENT.value,
         ]
         assert [s["kind"] for s in pipeline] == [
             StageKind.PASS_THROUGH.value,
@@ -177,17 +182,17 @@ class TestBuildPipeline:
 
 class TestNextStageAndKind:
     def test_next_stage_advances_then_none(self) -> None:
-        pipeline = build_pipeline(_blob(topic_relevance=True).pre_filters)
+        pipeline = build_pipeline(_blob(topic_relevance=True))
         assert (
-            next_stage(pipeline, ApiStage.TOPIC_RELEVANCE.value)
-            == ApiStage.ASSESSMENT.value
+            next_stage(pipeline, PipelineStage.TOPIC_RELEVANCE.value)
+            == PipelineStage.ASSESSMENT.value
         )
-        assert next_stage(pipeline, ApiStage.ASSESSMENT.value) is None
+        assert next_stage(pipeline, PipelineStage.ASSESSMENT.value) is None
 
     def test_stage_kind_lookup_and_missing_raises(self) -> None:
-        pipeline = build_pipeline(_blob(topic_relevance=True).pre_filters)
+        pipeline = build_pipeline(_blob(topic_relevance=True))
         assert (
-            _stage_kind(pipeline, ApiStage.TOPIC_RELEVANCE.value)
+            _stage_kind(pipeline, PipelineStage.TOPIC_RELEVANCE.value)
             == StageKind.GATE.value
         )
         with pytest.raises(ValueError, match="not in pipeline"):
@@ -228,40 +233,40 @@ class TestBuildRows:
 class TestStagePrompt:
     def test_assessment_uses_config_submission(self) -> None:
         blob = _blob(submission="assess {a} now")
-        assert _stage_prompt(blob, ApiStage.ASSESSMENT.value) == "assess {a} now"
+        assert stage_prompt(blob, PipelineStage.ASSESSMENT.value) == "assess {a} now"
 
     def test_prefilter_returns_its_own_submission(self) -> None:
         blob = _blob(topic_relevance=True, topic_submission="rank {a}")
-        assert _stage_prompt(blob, ApiStage.TOPIC_RELEVANCE.value) == "rank {a}"
+        assert stage_prompt(blob, PipelineStage.TOPIC_RELEVANCE.value) == "rank {a}"
 
     def test_prefilter_without_submission_is_none(self) -> None:
         blob = _blob(topic_relevance=True)
-        assert _stage_prompt(blob, ApiStage.TOPIC_RELEVANCE.value) is None
+        assert stage_prompt(blob, PipelineStage.TOPIC_RELEVANCE.value) is None
 
 
 class TestPrefilterForStage:
     def test_returns_configured_filter(self) -> None:
         blob = _blob(topic_relevance=True)
-        tr = _prefilter_for_stage(blob, ApiStage.TOPIC_RELEVANCE.value)
+        tr = _prefilter_for_stage(blob, PipelineStage.TOPIC_RELEVANCE.value)
         assert tr.params["instructions"] == TOPIC_CRITERIA
 
     def test_missing_filter_raises(self) -> None:
         blob = _blob()  # no pre-filters
         with pytest.raises(ValueError, match="No pre-filter configured"):
-            _prefilter_for_stage(blob, ApiStage.TOPIC_RELEVANCE.value)
+            _prefilter_for_stage(blob, PipelineStage.TOPIC_RELEVANCE.value)
 
 
 class TestStageParams:
     def test_assessment_renames_output_schema_and_drops_input_schema(self) -> None:
         blob = _blob(input_schema={"a": {"type": "text"}})
-        params = _stage_params(blob, ApiStage.ASSESSMENT.value)
+        params = stage_params(blob, PipelineStage.ASSESSMENT.value)
         assert params["output_schema"] == OUTPUT_SCHEMA
         assert "json_output_schema" not in params
         assert "input_schema" not in params
 
     def test_prefilter_layers_verdict_schema_and_appends_gate_directive(self) -> None:
         blob = _blob(topic_relevance=True)
-        params = _stage_params(blob, ApiStage.TOPIC_RELEVANCE.value)
+        params = stage_params(blob, PipelineStage.TOPIC_RELEVANCE.value)
         assert params["output_schema"] == batch_service.PREFILTER_VERDICT_SCHEMA
         assert (
             params["instructions"]
@@ -275,21 +280,23 @@ class TestStageParams:
             topic_relevance=True,
             topic_submission="rank {a}",
         )
-        assert "submission" not in _stage_params(blob, ApiStage.ASSESSMENT.value)
-        assert "submission" not in _stage_params(blob, ApiStage.TOPIC_RELEVANCE.value)
+        assert "submission" not in stage_params(blob, PipelineStage.ASSESSMENT.value)
+        assert "submission" not in stage_params(
+            blob, PipelineStage.TOPIC_RELEVANCE.value
+        )
 
 
 class TestStageProviderModel:
     def test_assessment_uses_config_provider_model(self) -> None:
         blob = _blob(provider="anthropic", model="claude-sonnet-4-6")
-        assert _stage_provider_model(blob, ApiStage.ASSESSMENT.value) == (
+        assert stage_provider_model(blob, PipelineStage.ASSESSMENT.value) == (
             "anthropic",
             "claude-sonnet-4-6",
         )
 
     def test_prefilter_uses_own_provider_model(self) -> None:
         blob = _blob(topic_relevance=True)
-        assert _stage_provider_model(blob, ApiStage.TOPIC_RELEVANCE.value) == (
+        assert stage_provider_model(blob, PipelineStage.TOPIC_RELEVANCE.value) == (
             "openai",
             "gpt-4o",
         )
@@ -302,17 +309,6 @@ class TestRowIndex:
         assert _row_index("item_3") is None
         assert _row_index("row_abc") is None
         assert _row_index(None) is None
-
-
-class TestErrStr:
-    def test_dict_with_message(self) -> None:
-        assert _err_str({"message": "boom"}) == "boom"
-
-    def test_dict_without_message_stringifies(self) -> None:
-        assert _err_str({"code": 500}) == "{'code': 500}"
-
-    def test_plain_value(self) -> None:
-        assert _err_str("oops") == "oops"
 
 
 class TestOpenAIOutputText:
@@ -338,12 +334,55 @@ class TestOpenAIOutputText:
 
 class TestParseOne:
     def test_top_level_error(self) -> None:
-        result = _parse_one({"error": {"message": "bad"}}, "openai")
+        result = parse_one({"error": {"message": "bad"}}, "openai")
         assert result["output"] is None
-        assert result["error"] == "bad"
+        assert result["error"] == "[OPENAI] bad"
+
+    def test_openai_error_file_line(self) -> None:
+        # Shape of a real OpenAI error-file line for an unreachable image URL.
+        line = {
+            "custom_id": "row_0",
+            "error": None,
+            "response": {
+                "status_code": 400,
+                "request_id": "req_abc",
+                "body": {
+                    "error": {
+                        "message": "Error while downloading file. Upstream status code: 403.",
+                        "type": "invalid_request_error",
+                        "param": "url",
+                        "code": "invalid_value",
+                    }
+                },
+            },
+        }
+        assert parse_one(line, "openai")["error"] == (
+            "[OPENAI] invalid_value: Error while downloading file. Upstream status "
+            "code: 403. (param=url) (request_id=req_abc)"
+        )
+
+    def test_structured_error_raw_wins_over_the_plain_string(self) -> None:
+        # Anthropic adapter: unchanged repr string plus the structured copy.
+        raw = {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "Unable to download the file. Please verify the URL and try again.",
+            },
+            "request_id": "req_1",
+        }
+        result = parse_one({"error": str(raw), "error_raw": raw}, "anthropic")
+        assert result["error"] == (
+            "[ANTHROPIC] invalid_request_error: Unable to download the file. Please "
+            "verify the URL and try again. (request_id=req_1)"
+        )
+
+    def test_already_formatted_error_is_kept(self) -> None:
+        error = "[ANTHROPIC] not_found_error: model: claude-does-not-exist"
+        assert parse_one({"error": error}, "anthropic")["error"] == error
 
     def test_openai_success(self) -> None:
-        result = _parse_one(
+        result = parse_one(
             {
                 "response": {
                     "status_code": 200,
@@ -361,7 +400,7 @@ class TestParseOne:
         assert result["response_id"] == "resp_1"
 
     def test_openai_http_error_status(self) -> None:
-        result = _parse_one(
+        result = parse_one(
             {
                 "response": {
                     "status_code": 500,
@@ -371,16 +410,47 @@ class TestParseOne:
             "openai",
         )
         assert result["output"] is None
-        assert result["error"] == "server error"
+        assert result["error"] == "[OPENAI] server error"
         assert result["response_id"] == "resp_2"
 
     def test_openai_empty_output(self) -> None:
-        result = _parse_one({"response": {"status_code": 200, "body": {}}}, "openai")
+        result = parse_one({"response": {"status_code": 200, "body": {}}}, "openai")
         assert result["output"] is None
-        assert result["error"] == "Empty response output"
+        assert result["error"] == (
+            "[OPENAI] empty_output: the model returned no text (stop reason: not given)"
+        )
+
+    def test_openai_failed_response_with_status_200_uses_body_error(self) -> None:
+        body = {
+            "status": "failed",
+            "error": {
+                "code": "server_error",
+                "message": "The model failed to respond.",
+            },
+            "output": [],
+        }
+        result = parse_one(
+            {"response": {"status_code": 200, "request_id": "req_9", "body": body}},
+            "openai",
+        )
+        assert result["error"] == (
+            "[OPENAI] server_error: The model failed to respond. (request_id=req_9)"
+        )
+
+    def test_openai_incomplete_output_names_the_reason(self) -> None:
+        body = {
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [],
+        }
+        result = parse_one({"response": {"status_code": 200, "body": body}}, "openai")
+        assert result["error"] == (
+            "[OPENAI] empty_output: the model returned no text "
+            "(stop reason: max_output_tokens)"
+        )
 
     def test_anthropic_success(self) -> None:
-        result = _parse_one(
+        result = parse_one(
             {
                 "response": {
                     "content": [
@@ -398,29 +468,58 @@ class TestParseOne:
         assert result["response_id"] == "msg_1"
 
     def test_anthropic_empty(self) -> None:
-        result = _parse_one({"response": {"content": []}}, "anthropic")
+        result = parse_one({"response": {"content": []}}, "anthropic")
         assert result["output"] is None
-        assert result["error"] == "Empty response"
+        assert result["error"] == (
+            "[ANTHROPIC] empty_output: the model returned no text (stop reason: not given)"
+        )
+
+    def test_anthropic_refusal_names_the_stop_reason(self) -> None:
+        result = parse_one(
+            {"response": {"content": [], "stop_reason": "refusal"}}, "anthropic"
+        )
+        assert result["error"] == (
+            "[ANTHROPIC] empty_output: the model returned no text (stop reason: refusal)"
+        )
 
     def test_google_success(self) -> None:
         with patch(
             "app.services.assessment.api.batch.extract_text_from_response_dict",
             return_value="gemini text",
         ):
-            result = _parse_one({"response": {"candidates": []}}, "google")
+            result = parse_one({"response": {"candidates": []}}, "google")
         assert result["output"] == "gemini text"
 
     def test_google_empty_response(self) -> None:
-        result = _parse_one({"response": None}, "google")
+        result = parse_one({"response": None}, "google")
         assert result["output"] is None
-        assert result["error"] == "Empty response"
+        assert result["error"] == (
+            "[GEMINI] empty_output: the model returned no text (stop reason: not given)"
+        )
+
+    def test_google_blocked_prompt_names_the_block_reason(self) -> None:
+        response = {"promptFeedback": {"blockReason": "SAFETY"}, "candidates": []}
+        result = parse_one({"response": response}, "google-aistudio")
+        assert result["error"] == (
+            "[GEMINI] empty_output: the model returned no text (stop reason: SAFETY)"
+        )
+
+    def test_gemini_row_error_is_formatted(self) -> None:
+        # Shape of a real Gemini batch line for an unreachable attachment.
+        result = parse_one(
+            {"error": {"code": 3, "message": "Request contains an invalid argument."}},
+            "google-aistudio",
+        )
+        assert result["error"] == (
+            "[GEMINI] INVALID_ARGUMENT: Request contains an invalid argument."
+        )
 
     def test_google_gcp_parses_like_google(self) -> None:
         with patch(
             "app.services.assessment.api.batch.extract_text_from_response_dict",
             return_value="vertex text",
         ):
-            result = _parse_one({"response": {"candidates": []}}, "google-gcp")
+            result = parse_one({"response": {"candidates": []}}, "google-gcp")
         assert result["output"] == "vertex text"
 
     def test_google_aistudio_parses_like_google(self) -> None:
@@ -428,12 +527,12 @@ class TestParseOne:
             "app.services.assessment.api.batch.extract_text_from_response_dict",
             return_value="aistudio text",
         ):
-            result = _parse_one({"response": {"candidates": []}}, "google-aistudio")
+            result = parse_one({"response": {"candidates": []}}, "google-aistudio")
         assert result["output"] == "aistudio text"
         assert result["error"] is None
 
     def test_unknown_provider(self) -> None:
-        result = _parse_one({"response": {}}, "cohere")
+        result = parse_one({"response": {}}, "cohere")
         assert result["output"] is None
         assert result["error"] == "Unknown provider cohere"
 
@@ -451,17 +550,17 @@ class TestParseBatchResults:
 
 class TestParseVerdict:
     def test_empty_output_fails_open(self) -> None:
-        assert _parse_verdict(None) == {"verdict": True, "reasoning": ""}
+        assert parse_verdict(None) == {"verdict": True, "reasoning": ""}
 
     def test_valid_json(self) -> None:
         out = json.dumps({"verdict": False, "reasoning": "off topic"})
-        assert _parse_verdict(out) == {"verdict": False, "reasoning": "off topic"}
+        assert parse_verdict(out) == {"verdict": False, "reasoning": "off topic"}
 
     def test_unparseable_fails_open(self) -> None:
-        assert _parse_verdict("not json {") == {"verdict": True, "reasoning": ""}
+        assert parse_verdict("not json {") == {"verdict": True, "reasoning": ""}
 
     def test_missing_verdict_key_defaults_true(self) -> None:
-        assert _parse_verdict(json.dumps({"reasoning": "x"})) == {
+        assert parse_verdict(json.dumps({"reasoning": "x"})) == {
             "verdict": True,
             "reasoning": "x",
         }
@@ -473,7 +572,9 @@ class TestRecordStage:
 
     def test_assessment_kind_is_noop(self) -> None:
         bag = self._bag(2)
-        _record_stage(bag, ApiStage.ASSESSMENT.value, StageKind.ASSESSMENT.value, {})
+        _record_stage(
+            bag, PipelineStage.ASSESSMENT.value, StageKind.ASSESSMENT.value, {}
+        )
         assert bag["verdicts"] == {}
 
     def test_gate_marks_failed_rows(self) -> None:
@@ -482,9 +583,11 @@ class TestRecordStage:
             0: {"output": json.dumps({"verdict": True, "reasoning": ""})},
             1: {"output": json.dumps({"verdict": False, "reasoning": "no"})},
         }
-        _record_stage(bag, ApiStage.TOPIC_RELEVANCE.value, StageKind.GATE.value, parsed)
+        _record_stage(
+            bag, PipelineStage.TOPIC_RELEVANCE.value, StageKind.GATE.value, parsed
+        )
         assert bag["gate_passed"] == [True, False]
-        counters = bag["counters"][ApiStage.TOPIC_RELEVANCE.value]
+        counters = bag["counters"][PipelineStage.TOPIC_RELEVANCE.value]
         assert counters == {"total": 2, "passed": 1, "rejected": 1}
 
     def test_pass_through_records_but_does_not_gate(self) -> None:
@@ -495,25 +598,25 @@ class TestRecordStage:
         }
         _record_stage(
             bag,
-            ApiStage.TOPIC_RELEVANCE.value,
+            PipelineStage.TOPIC_RELEVANCE.value,
             StageKind.PASS_THROUGH.value,
             parsed,
         )
         assert bag["gate_passed"] == [True, True]
-        assert bag["counters"][ApiStage.TOPIC_RELEVANCE.value]["rejected"] == 1
+        assert bag["counters"][PipelineStage.TOPIC_RELEVANCE.value]["rejected"] == 1
 
 
 class TestRowSubset:
     def test_assessment_only_gate_passed(self) -> None:
         bag = {"gate_passed": [True, False, True]}
         assert _row_subset(
-            bag, ApiStage.ASSESSMENT.value, StageKind.ASSESSMENT.value, 3
+            bag, PipelineStage.ASSESSMENT.value, StageKind.ASSESSMENT.value, 3
         ) == [0, 2]
 
     def test_prefilter_all_rows(self) -> None:
         bag = {"gate_passed": [True, False, True]}
         assert _row_subset(
-            bag, ApiStage.TOPIC_RELEVANCE.value, StageKind.GATE.value, 3
+            bag, PipelineStage.TOPIC_RELEVANCE.value, StageKind.GATE.value, 3
         ) == [0, 1, 2]
 
 
@@ -610,7 +713,7 @@ class TestRunBatchStageFullWalk:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(blob.pre_filters)
+        pipeline = build_pipeline(blob)
         bag = _bag_for(pipeline, total=2)
         assessment, execution = _seed_assessment(
             db,
@@ -718,7 +821,7 @@ class TestRunBatchStageFullWalk:
         assert assessment.status == AssessmentStatus.COMPLETED
         bag_after = execution.execution
         assert bag_after["gate_passed"] == [True, False]
-        tr_verdicts = bag_after["verdicts"][ApiStage.TOPIC_RELEVANCE.value]
+        tr_verdicts = bag_after["verdicts"][PipelineStage.TOPIC_RELEVANCE.value]
         assert tr_verdicts["0"]["verdict"] is True
         assert tr_verdicts["1"]["verdict"] is False
         assert build_result.called
@@ -753,7 +856,7 @@ class TestRunBatchStageEarlyReturns:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         _, execution = _seed_assessment(
             db,
             org_id=auth.organization_id,
@@ -799,7 +902,7 @@ class TestRunBatchStageEarlyReturns:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         bag = _bag_for(pipeline, total=1, callback="")
         bag["stage_status"] = StageStatus.PROCESSING.value
         bag["stage_batches"] = {}  # no batch job recorded for the stage
@@ -864,12 +967,129 @@ class TestPollOutcome:
             provider_status="completed",
             provider_output_file_id="f",
         )
+        provider = self._provider()
+        rows = [{"custom_id": "row_0", "error": "[ANTHROPIC] boom"}]
+        provider.download_batch_results.return_value = rows
         with patch(
             "app.services.assessment.api.batch.poll_batch_status",
             return_value={"request_counts": {"completed": 0, "failed": 3}},
         ):
-            outcome, _ = _poll_outcome(db, self._provider(), job, uuid4())
+            outcome, results = _poll_outcome(db, provider, job, uuid4())
         assert outcome == "failed"
+        # Nothing succeeded, yet the per-row reasons are still fetched.
+        provider.download_batch_results.assert_called_once_with("f")
+        assert results == rows
+
+    def test_all_failed_reads_the_openai_error_file(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        job = _make_batch_job(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            provider_status="completed",
+            provider_error_file_id="file-err",
+        )
+        provider = self._provider()
+        provider.download_file.return_value = '{"custom_id": "row_0"}\n'
+        with patch(
+            "app.services.assessment.api.batch.poll_batch_status",
+            return_value={"request_counts": {"completed": 0, "failed": 1}},
+        ):
+            outcome, results = _poll_outcome(db, provider, job, uuid4())
+        assert outcome == "failed"
+        assert results == [{"custom_id": "row_0"}]
+
+    def test_all_failed_with_unreadable_results_returns_none(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        job = _make_batch_job(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            provider_status="ended",
+            provider_output_file_id="msgbatch_1",
+        )
+        provider = self._provider()
+        provider.download_batch_results.side_effect = RuntimeError("network")
+        with patch(
+            "app.services.assessment.api.batch.poll_batch_status",
+            return_value={"request_counts": {"completed": 0, "failed": 1}},
+        ):
+            outcome, results = _poll_outcome(db, provider, job, uuid4())
+        assert outcome == "failed"
+        assert results is None
+
+    def test_failed_batch_records_the_provider_reason(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        job = _make_batch_job(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            provider_status="failed",
+            error_message="Batch failed",
+        )
+        status_result = {
+            "error_message": "Batch failed",
+            "provider_errors": [
+                {
+                    "code": "model_not_found",
+                    "message": "unknown model",
+                    "param": None,
+                    "line": 1,
+                }
+            ],
+        }
+        with patch(
+            "app.services.assessment.api.batch.poll_batch_status",
+            return_value=status_result,
+        ):
+            outcome, _ = _poll_outcome(db, self._provider(), job, uuid4())
+        db.refresh(job)
+        assert outcome == "failed"
+        assert job.error_message == "[OPENAI] model_not_found: unknown model (line=1)"
+
+    def test_unreadable_output_file_still_reads_the_error_file(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        job = _make_batch_job(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            provider_status="completed",
+            provider_output_file_id="file-out",
+            provider_error_file_id="file-err",
+        )
+        provider = self._provider()
+        provider.download_batch_results.side_effect = RuntimeError("network")
+        provider.download_file.return_value = '{"custom_id": "row_0"}\n'
+        with patch(
+            "app.services.assessment.api.batch.poll_batch_status",
+            return_value={"request_counts": {"completed": 0, "failed": 1}},
+        ):
+            outcome, results = _poll_outcome(db, provider, job, uuid4())
+        assert outcome == "failed"
+        assert results == [{"custom_id": "row_0"}]
+
+    def test_expired_batch_reads_the_error_file(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        job = _make_batch_job(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            provider_status="expired",
+            provider_error_file_id="file-err",
+        )
+        provider = self._provider()
+        provider.download_file.return_value = (
+            '{"custom_id": "row_0", "error": {"code": "batch_expired", '
+            '"message": "This request could not be executed before the completion '
+            'window expired."}}\n'
+        )
+        with patch(
+            "app.services.assessment.api.batch.poll_batch_status",
+            return_value={"error_message": "Batch expired"},
+        ):
+            outcome, results = _poll_outcome(db, provider, job, uuid4())
+        assert outcome == "failed"
+        assert results[0]["error"]["code"] == "batch_expired"
 
     def test_success_output_not_ready(self, db) -> None:
         auth = get_user_test_auth_context(db)
@@ -1089,7 +1309,7 @@ class TestSubmitStageEmptySubset:
     def test_all_gated_out_skips_submit(self, db) -> None:
         auth = get_user_test_auth_context(db)
         blob = _blob()
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         bag = _bag_for(pipeline, total=2)
         bag["gate_passed"] = [False, False]
         batch_input = BatchInput(data=[{"a": "1"}, {"a": "2"}])
@@ -1114,14 +1334,14 @@ class TestSubmitStageEmptySubset:
             assessment=assessment,
             blob=blob,
             bag=bag,
-            stage=ApiStage.ASSESSMENT.value,
+            stage=PipelineStage.ASSESSMENT.value,
             organization_id=auth.organization_id,
             project_id=auth.project_id,
         )
         # Empty subset submits no provider batch and reports False so the driver
         # advances/finalizes instead of re-submitting a PENDING stage forever.
         assert ok is False
-        assert bag["counters"][ApiStage.ASSESSMENT.value] == {
+        assert bag["counters"][PipelineStage.ASSESSMENT.value] == {
             "total": 0,
             "passed": 0,
             "rejected": 0,
@@ -1143,7 +1363,7 @@ class TestRunBatchStageAllGatedOut:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(blob.pre_filters)
+        pipeline = build_pipeline(blob)
         bag = _bag_for(pipeline, total=2)
         assessment, execution = _seed_assessment(
             db,
@@ -1254,9 +1474,144 @@ class TestRunBatchStageAllGatedOut:
         assert len(delivered) == 1
 
 
+class TestOptionalStages:
+    """A config may carry only a pre-filter, only an assessment, or both."""
+
+    @staticmethod
+    def _blob_with(*, pre_filter: bool, assessment: bool) -> AssessmentConfigBlob:
+        raw = _blob_dict(topic_relevance=True if pre_filter else None)
+        if not assessment:
+            raw.pop("assessment")
+        return AssessmentConfigBlob.model_validate(raw)
+
+    @pytest.mark.parametrize(
+        ("pre_filter", "assessment", "stages"),
+        [
+            (True, False, ["topic_relevance"]),
+            (False, True, ["assessment"]),
+            (True, True, ["topic_relevance", "assessment"]),
+        ],
+    )
+    def test_pipeline_holds_only_present_stages(
+        self, pre_filter, assessment, stages
+    ) -> None:
+        blob = self._blob_with(pre_filter=pre_filter, assessment=assessment)
+        pipeline = build_pipeline(blob)
+        assert [step["stage"] for step in pipeline] == stages
+
+    def test_pass_through_only_pipeline_never_gates(self, db) -> None:
+        raw = _blob_dict(topic_relevance=False)
+        raw.pop("assessment")
+        blob = AssessmentConfigBlob.model_validate(raw)
+        pipeline = build_pipeline(blob)
+        assert pipeline == [{"stage": "topic_relevance", "kind": "PASS_THROUGH"}]
+
+        auth = get_user_test_auth_context(db)
+        assessment, execution = _seed_assessment(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            config_id=_make_config_id(db, auth.project_id),
+            bag=_bag_for(pipeline, total=1, callback=""),
+            data=[{"a": "1"}],
+            status=AssessmentStatus.PROCESSING,
+        )
+        bag = dict(execution.execution)
+        bag["verdicts"] = {
+            "topic_relevance": {"0": {"verdict": False, "reasoning": ""}}
+        }
+
+        _finalize(db, execution, assessment, bag)
+
+        db.refresh(assessment)
+        assert assessment.status == AssessmentStatus.COMPLETED
+        result = build_result(session=db, assessment=assessment, execution=execution)
+        assert result.items[0].output.assessment is None
+        assert result.items[0].output.pre_filter.topic_relevance.verdict is False
+        assert result.counts.filtered == 0
+
+    def test_neither_stage_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="at least one of"):
+            self._blob_with(pre_filter=False, assessment=False)
+
+    def test_pre_filter_only_finalizes_on_its_last_stage(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        pipeline = build_pipeline(self._blob_with(pre_filter=True, assessment=False))
+        assessment, execution = _seed_assessment(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            config_id=_make_config_id(db, auth.project_id),
+            bag=_bag_for(pipeline, total=2, callback=""),
+            data=[{"a": "1"}, {"a": "2"}],
+            status=AssessmentStatus.PROCESSING,
+        )
+        bag = dict(execution.execution)
+        bag["verdicts"] = {
+            "topic_relevance": {
+                "0": {"verdict": True, "reasoning": "ok"},
+                "1": {"verdict": False, "reasoning": "off topic"},
+            }
+        }
+        bag["gate_passed"] = [True, False]
+
+        _finalize(db, execution, assessment, bag)
+
+        db.refresh(assessment)
+        db.refresh(execution)
+        assert assessment.status == AssessmentStatus.COMPLETED
+        assert execution.execution["stage"] == "topic_relevance"
+        result = build_result(session=db, assessment=assessment, execution=execution)
+        assert [item.output.assessment for item in result.items] == [None, None]
+        assert result.items[0].output.pre_filter.topic_relevance.verdict is True
+        assert result.items[1].output.pre_filter.topic_relevance.verdict is False
+        assert result.counts.filtered == 1
+        assert result.counts.assessed == 0
+
+    @pytest.mark.parametrize(
+        ("errored_rows", "expected"),
+        [
+            ({"0": "provider boom"}, AssessmentStatus.COMPLETED_WITH_ERRORS),
+            ({"0": "boom", "1": "boom"}, AssessmentStatus.FAILED),
+        ],
+    )
+    def test_pre_filter_only_surfaces_a_failed_pre_filter_call(
+        self, db, errored_rows, expected
+    ) -> None:
+        auth = get_user_test_auth_context(db)
+        pipeline = build_pipeline(self._blob_with(pre_filter=True, assessment=False))
+        assessment, execution = _seed_assessment(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            config_id=_make_config_id(db, auth.project_id),
+            bag=_bag_for(pipeline, total=2, callback=""),
+            data=[{"a": "1"}, {"a": "2"}],
+            status=AssessmentStatus.PROCESSING,
+        )
+        bag = dict(execution.execution)
+        # A failed call fails open: the verdict reads "passed" but the error is recorded.
+        bag["verdicts"] = {
+            "topic_relevance": {
+                "0": {"verdict": True, "reasoning": ""},
+                "1": {"verdict": True, "reasoning": ""},
+            }
+        }
+        bag["stage_errors"] = {"topic_relevance": errored_rows}
+
+        _finalize(db, execution, assessment, bag)
+
+        db.refresh(assessment)
+        assert assessment.status == expected
+        result = build_result(session=db, assessment=assessment, execution=execution)
+        assert [bool(item.error) for item in result.items] == [
+            str(i) in errored_rows for i in range(2)
+        ]
+
+
 class TestFinalizeAndFail:
     def _setup(self, db, auth, callback):
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         bag = _bag_for(pipeline, total=1, callback=callback)
         return _seed_assessment(
             db,
@@ -1342,6 +1697,99 @@ class TestFinalizeAndFail:
         assert assessment.status == AssessmentStatus.FAILED
         assert len(delivered) == 1
 
+    def test_finalize_all_errors_records_the_row_reason(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        assessment, execution = self._setup(db, auth, "https://hook/cb")
+        delivered: list = []
+        with (
+            patch(
+                "app.services.assessment.api.results.build_result",
+                return_value=self._result(errors=2, total=2),
+            ),
+            patch(
+                "app.services.assessment.api.callbacks.deliver",
+                side_effect=lambda **kw: delivered.append(kw),
+            ),
+        ):
+            _finalize(db, execution, assessment, dict(execution.execution))
+        db.refresh(execution)
+        expected = "All 2 request(s) failed at stage 'assessment': boom (2 rows)"
+        assert execution.error_message == expected
+        assert delivered[0]["failure_message"] == expected
+
+    def test_finalize_partial_errors_keeps_run_error_null(self, db) -> None:
+        """Clients may read a non-null run error as failure; rows carry their own."""
+        auth = get_user_test_auth_context(db)
+        assessment, execution = self._setup(db, auth, "https://hook/cb")
+        delivered: list = []
+        with (
+            patch(
+                "app.services.assessment.api.results.build_result",
+                return_value=self._result(errors=1, total=2),
+            ),
+            patch(
+                "app.services.assessment.api.callbacks.deliver",
+                side_effect=lambda **kw: delivered.append(kw),
+            ),
+        ):
+            _finalize(db, execution, assessment, dict(execution.execution))
+        db.refresh(execution)
+        assert execution.error_message is None
+        assert delivered[0]["failure_message"] is None
+
+    def test_summary_lists_the_top_reasons_and_counts_the_rest(self) -> None:
+        errors = {str(i): f"[OPENAI] bad url /img/{i}.png" for i in range(8)}
+        summary = summarize_row_errors("assessment", errors, 8)
+        assert summary.startswith("All 8 request(s) failed at stage 'assessment': ")
+        assert summary.count("(1 row)") == 5
+        assert summary.endswith("| +3 more distinct error(s)")
+
+    def test_summary_groups_rows_that_differ_only_in_request_id(self) -> None:
+        reason = "[ANTHROPIC] invalid_request_error: Unable to download the file."
+        errors = {str(i): f"{reason} (request_id=req_{i})" for i in range(40)}
+        assert summarize_row_errors("assessment", errors, 40) == (
+            f"All 40 request(s) failed at stage 'assessment': {reason} (40 rows)"
+        )
+
+    def test_submit_failure_still_fails_the_run_when_the_config_is_broken(
+        self,
+    ) -> None:
+        """Resolving the stage provider can raise for the same broken config."""
+        with (
+            patch(
+                "app.services.assessment.api.batch.stage_provider_model",
+                side_effect=KeyError("model"),
+            ),
+            patch("app.services.assessment.api.batch._fail") as fail,
+        ):
+            outcome = _submit_failed(
+                MagicMock(),
+                MagicMock(),
+                MagicMock(),
+                {"provider": "anthropic"},
+                MagicMock(),
+                "assessment",
+                RuntimeError("boom"),
+            )
+        assert outcome == {"requeue": False}
+        assert (
+            fail.call_args.args[-1]
+            == "[ANTHROPIC] internal_error: the batch could not be submitted because of an internal error"
+        )
+
+    def test_fail_never_records_an_empty_reason(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        assessment, execution = self._setup(db, auth, "")
+        with patch(
+            "app.services.assessment.api.results.build_result",
+            return_value=self._result(errors=0, total=1),
+        ):
+            _fail(db, execution, assessment, dict(execution.execution), "  ")
+        db.refresh(execution)
+        assert execution.error_message == (
+            "Stage 'assessment' failed and no reason was recorded"
+        )
+
 
 class TestRunBatchStageProcessingBranches:
     def _processing_execution(self, db, auth, *, stage_pipeline_prefilter=False):
@@ -1353,9 +1801,7 @@ class TestRunBatchStageProcessingBranches:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(
-            blob.pre_filters if stage_pipeline_prefilter else None
-        )
+        pipeline = build_pipeline(blob if stage_pipeline_prefilter else _blob())
         job = _make_batch_job(
             db, org_id=auth.organization_id, project_id=auth.project_id
         )
@@ -1381,6 +1827,71 @@ class TestRunBatchStageProcessingBranches:
             project_id=auth.project_id,
         )
 
+    def test_row_without_a_provider_result_gets_an_error(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        raw = _blob_dict(topic_relevance=True)
+        raw.pop("assessment")
+        blob = AssessmentConfigBlob.model_validate(raw)
+        config = create_test_config(
+            db,
+            project_id=auth.project_id,
+            name=f"assess-{random_lower_string()}",
+            config_blob=blob,
+            tag=ConfigTag.ASSESSMENT,
+        )
+        pipeline = build_pipeline(blob)
+        job = _make_batch_job(
+            db, org_id=auth.organization_id, project_id=auth.project_id
+        )
+        bag = _bag_for(pipeline, total=2, callback="")
+        bag["stage_status"] = StageStatus.PROCESSING.value
+        bag["stage_batches"] = {"topic_relevance": job.id}
+        assessment, execution = _seed_assessment(
+            db,
+            org_id=auth.organization_id,
+            project_id=auth.project_id,
+            config_id=config.id,
+            bag=bag,
+            data=[{"a": "one"}, {"a": "two"}],
+            status=AssessmentStatus.PROCESSING,
+        )
+        only_row_0 = [
+            {
+                "custom_id": "row_0",
+                "response": {
+                    "status_code": 200,
+                    "body": {
+                        "output_text": json.dumps({"verdict": True, "reasoning": ""})
+                    },
+                },
+            }
+        ]
+        with (
+            patch(
+                "app.services.assessment.api.batch.Session",
+                lambda _e: _SessionCtx(db),
+            ),
+            patch("app.services.assessment.api.batch._build_batch_provider"),
+            patch(
+                "app.services.assessment.api.batch._poll_outcome",
+                return_value=("completed", only_row_0),
+            ),
+            patch("app.services.assessment.api.result_files.record_stage_dump"),
+            patch("app.services.assessment.api.result_files.finalize_result_files"),
+        ):
+            assert self._tick(db, execution, auth) == {"requeue": False}
+
+        db.refresh(execution)
+        db.refresh(assessment)
+        assert execution.execution["stage_errors"]["topic_relevance"] == {
+            "1": MISSING_RESULT_ERROR
+        }
+        assert assessment.status == AssessmentStatus.COMPLETED_WITH_ERRORS
+        result = build_result(session=db, assessment=assessment, execution=execution)
+        assert result.items[0].error is None
+        assert result.items[1].error == MISSING_RESULT_ERROR
+        assert result.counts.errors == 1
+
     def test_poll_processing_requeues(self, db) -> None:
         auth = get_user_test_auth_context(db)
         _, execution = self._processing_execution(db, auth)
@@ -1396,6 +1907,146 @@ class TestRunBatchStageProcessingBranches:
             ),
         ):
             assert self._tick(db, execution, auth) == {"requeue": True}
+
+    def test_all_rows_failed_surfaces_each_provider_reason(self, db) -> None:
+        """Every row errored: the client and the DB get the provider's reason, not a count."""
+        auth = get_user_test_auth_context(db)
+        assessment, execution = self._processing_execution(db, auth)
+        job = db.get(BatchJob, execution.execution["stage_batches"]["assessment"])
+        job.error_message = "Batch ended with no successful requests (errored=2, ...)"
+        db.add(job)
+        db.commit()
+        # Shape of real OpenAI error-file lines for an unreachable image URL.
+        failed_rows = [
+            {
+                "custom_id": f"row_{i}",
+                "error": None,
+                "response": {
+                    "status_code": 400,
+                    "body": {
+                        "error": {
+                            "message": "Error while downloading file. Upstream status code: 403.",
+                            "type": "invalid_request_error",
+                            "param": "url",
+                            "code": "invalid_value",
+                        }
+                    },
+                },
+            }
+            for i in range(2)
+        ]
+        uploaded: list = []
+        with (
+            patch(
+                "app.services.assessment.api.batch.Session",
+                lambda _e: _SessionCtx(db),
+            ),
+            patch("app.services.assessment.api.batch._build_batch_provider"),
+            patch(
+                "app.services.assessment.api.batch._poll_outcome",
+                return_value=("failed", failed_rows),
+            ),
+            patch("app.services.assessment.api.result_files.get_cloud_storage"),
+            patch(
+                "app.services.assessment.api.result_files.upload_jsonl_to_object_store",
+                side_effect=lambda **kw: uploaded.append(kw) or "s3://b/errors.jsonl",
+            ),
+        ):
+            assert self._tick(db, execution, auth) == {"requeue": False}
+
+        row_error = (
+            "[OPENAI] invalid_value: Error while downloading file. Upstream status "
+            "code: 403. (param=url)"
+        )
+        expected = (
+            f"All 2 request(s) failed at stage 'assessment': {row_error} (2 rows)"
+        )
+        db.refresh(execution)
+        db.refresh(job)
+        assert execution.status == AssessmentStatus.FAILED
+        assert execution.error_message == expected
+        assert job.error_message == expected
+        assert execution.execution["stage_errors"]["assessment"] == {
+            "0": row_error,
+            "1": row_error,
+        }
+        result = build_result(session=db, assessment=assessment, execution=execution)
+        assert [item.error for item in result.items] == [row_error, row_error]
+        assert result.counts.errors == 2
+        errors_jsonl = [kw for kw in uploaded if kw["filename"] == "errors.jsonl"]
+        assert errors_jsonl[0]["results"] == [
+            {"type": "execution_error", "stage": "assessment", "error": expected},
+            {
+                "type": "row_error",
+                "stage": "assessment",
+                "row_index": 0,
+                "error": row_error,
+            },
+            {
+                "type": "row_error",
+                "stage": "assessment",
+                "row_index": 1,
+                "error": row_error,
+            },
+        ]
+
+    def test_all_rows_failed_marks_rows_missing_from_the_results(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        _, execution = self._processing_execution(db, auth)
+        only_row_0 = [{"custom_id": "row_0", "error": "[OPENAI] boom"}]
+        with (
+            patch(
+                "app.services.assessment.api.batch.Session",
+                lambda _e: _SessionCtx(db),
+            ),
+            patch("app.services.assessment.api.batch._build_batch_provider"),
+            patch(
+                "app.services.assessment.api.batch._poll_outcome",
+                return_value=("failed", only_row_0),
+            ),
+            patch("app.services.assessment.api.result_files.finalize_result_files"),
+        ):
+            self._tick(db, execution, auth)
+
+        db.refresh(execution)
+        assert execution.execution["stage_errors"]["assessment"] == {
+            "0": "[OPENAI] boom",
+            "1": MISSING_RESULT_ERROR,
+        }
+        assert execution.error_message.startswith(
+            "All 2 request(s) failed at stage 'assessment': "
+        )
+
+    def test_all_rows_failed_with_unreadable_results_keeps_the_batch_reason(
+        self, db
+    ) -> None:
+        auth = get_user_test_auth_context(db)
+        assessment, execution = self._processing_execution(db, auth)
+        job = db.get(BatchJob, execution.execution["stage_batches"]["assessment"])
+        job.error_message = "[OPENAI] failed: batch failed"
+        db.add(job)
+        db.commit()
+        with (
+            patch(
+                "app.services.assessment.api.batch.Session",
+                lambda _e: _SessionCtx(db),
+            ),
+            patch("app.services.assessment.api.batch._build_batch_provider"),
+            patch(
+                "app.services.assessment.api.batch._poll_outcome",
+                return_value=("failed", None),
+            ),
+            patch("app.services.assessment.api.result_files.finalize_result_files"),
+        ):
+            self._tick(db, execution, auth)
+
+        db.refresh(execution)
+        assert execution.error_message == "[OPENAI] failed: batch failed"
+        # No row-level reason exists, so every item carries the run's reason.
+        result = build_result(session=db, assessment=assessment, execution=execution)
+        assert [item.error for item in result.items] == [
+            "[OPENAI] failed: batch failed"
+        ] * 2
 
     def test_poll_error_retries(self, db) -> None:
         auth = get_user_test_auth_context(db)
@@ -1486,7 +2137,7 @@ class TestRunBatchStageProcessingBranches:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         _, execution = _seed_assessment(
             db,
             org_id=auth.organization_id,
@@ -1521,7 +2172,7 @@ class TestRunBatchStageProcessingBranches:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         _, execution = _seed_assessment(
             db,
             org_id=auth.organization_id,
@@ -1561,7 +2212,7 @@ class TestRunBatchStageFailurePaths:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         return _seed_assessment(
             db,
             org_id=auth.organization_id,
@@ -1594,7 +2245,7 @@ class TestRunBatchStageFailurePaths:
                 lambda _e: _SessionCtx(db),
             ),
             patch(
-                "app.services.assessment.api.batch._resolve_blob",
+                "app.services.assessment.api.batch.api.get_config_blob",
                 side_effect=HTTPException(
                     status_code=404, detail="config version deleted"
                 ),
@@ -1640,7 +2291,10 @@ class TestRunBatchStageFailurePaths:
             assert self._tick(db, execution, auth) == {"requeue": False}
         db.refresh(execution)
         assert execution.status == AssessmentStatus.FAILED
-        assert "provider credentials missing" in execution.error_message
+        assert (
+            execution.error_message
+            == "[OPENAI] internal_error: the batch could not be submitted because of an internal error"
+        )
         assert len(delivered) == 1
 
     def test_advance_submit_non_value_error_fails_run(self, db) -> None:
@@ -1654,7 +2308,7 @@ class TestRunBatchStageFailurePaths:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(blob.pre_filters)
+        pipeline = build_pipeline(blob)
         job = _make_batch_job(
             db, org_id=auth.organization_id, project_id=auth.project_id
         )
@@ -1710,7 +2364,10 @@ class TestRunBatchStageFailurePaths:
             assert self._tick(db, execution, auth) == {"requeue": False}
         db.refresh(execution)
         assert execution.status == AssessmentStatus.FAILED
-        assert execution.error_message == "provider blew up on next stage"
+        assert (
+            execution.error_message
+            == "[OPENAI] internal_error: the batch could not be submitted because of an internal error"
+        )
         assert len(delivered) == 1
 
     def test_poll_exception_still_requeues_not_fails(self, db) -> None:
@@ -1723,7 +2380,7 @@ class TestRunBatchStageFailurePaths:
             config_blob=blob,
             tag=ConfigTag.ASSESSMENT,
         )
-        pipeline = build_pipeline(None)
+        pipeline = build_pipeline(_blob())
         job = _make_batch_job(
             db, org_id=auth.organization_id, project_id=auth.project_id
         )
@@ -1810,6 +2467,19 @@ class TestBuildResult:
             return_value=storage,
         )
 
+    def test_failed_stage_row_errors_are_used_for_items(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        bag = self._bag(
+            gate_passed=[True, True],
+            pipeline=[{"stage": "topic_relevance"}, {"stage": "assessment"}],
+            stage="topic_relevance",
+            stage_status="FAILED",
+            stage_errors={"topic_relevance": {"0": "[OPENAI] e0", "1": "[OPENAI] e1"}},
+        )
+        assessment = self._seed(db, auth, data=[{"a": "1"}, {"a": "2"}], bag=bag)
+        result = build_result(session=db, assessment=assessment)
+        assert [item.error for item in result.items] == ["[OPENAI] e0", "[OPENAI] e1"]
+
     def test_structured_output_and_verdict(self, db) -> None:
         auth = get_user_test_auth_context(db)
         bag = self._bag(
@@ -1861,7 +2531,7 @@ class TestBuildResult:
             result = build_result(session=db, assessment=assessment)
 
         assert result.items[0].output.assessment is None
-        assert result.items[0].error == "server error"
+        assert result.items[0].error == "[OPENAI] server error"
         assert result.counts.errors == 1
         assert result.counts.assessed == 0
 

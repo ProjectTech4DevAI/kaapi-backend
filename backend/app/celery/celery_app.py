@@ -46,9 +46,20 @@ def _initialize_worker_observability() -> None:
         )
 
         @task_prerun.connect(weak=False)
-        def _tag_sentry_task(task: "celery.Task", **_: object) -> None:  # type: ignore[name-defined]
-            """Tag the task's Sentry scope with its name so Issues can be filtered by task."""
+        def _tag_sentry_task(
+            task: "celery.Task",  # type: ignore[name-defined]
+            kwargs: dict[str, object] | None = None,
+            **_: object,
+        ) -> None:
+            """Tag the task's Sentry scope with its name and tenant so Issues can be filtered by both."""
             sentry_sdk.set_tag("celery.task_name", task.name)
+            task_kwargs = kwargs or {}
+            for tag, key in (
+                ("tenant.project_id", "project_id"),
+                ("tenant.org_id", "organization_id"),
+            ):
+                if task_kwargs.get(key) is not None:
+                    sentry_sdk.set_tag(tag, str(task_kwargs[key]))
 
         _sentry_initialized = True
 
@@ -159,6 +170,9 @@ celery_app = Celery(
 )
 
 # Define exchanges and queues with priority
+DEFAULT_QUEUE = "default"
+EVALUATIONS_QUEUE = "evaluations"
+
 default_exchange = Exchange("default", type="direct")
 
 # Celery configuration using environment variables
@@ -166,13 +180,21 @@ celery_app.conf.update(
     # Queue configuration with priority support
     task_queues=(
         Queue(
-            "default",
+            DEFAULT_QUEUE,
             exchange=default_exchange,
-            routing_key="default",
+            routing_key=DEFAULT_QUEUE,
+            queue_arguments={"x-max-priority": 10},
+        ),
+        # Routing key must differ per queue on the shared direct exchange, or
+        # messages fan out to both.
+        Queue(
+            EVALUATIONS_QUEUE,
+            exchange=default_exchange,
+            routing_key=EVALUATIONS_QUEUE,
             queue_arguments={"x-max-priority": 10},
         ),
     ),
-    task_default_queue="default",
+    task_default_queue=DEFAULT_QUEUE,
     # Enable priority support
     task_inherit_parent_priority=True,
     worker_prefetch_multiplier=settings.CELERY_WORKER_PREFETCH_MULTIPLIER,

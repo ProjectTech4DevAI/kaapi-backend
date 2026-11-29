@@ -1,11 +1,12 @@
 """Assessment API-client route.
 
 Run mode is inferred from the input shape:
-    - RESPONSE: single object input (`input` key) — deferred, returns 501.
-    - BATCH: submission-list input (`data` key) — N items over one provider batch series.
+    - RESPONSE: `data` is a row object — the assessment response is delivered by `callback_url`.
+    - BATCH: `data` is a list of rows, or a `submission_doc_id` — N items over one provider
+      batch series.
 
-Results are delivered to the request's `callback_url` when one is given, and are always
-readable from `GET /assessments/{assessment_id}`.
+A BATCH result is delivered to the request's `callback_url` when one is given, and is
+always readable from `GET /assessments/{assessment_id}`.
 """
 
 import logging
@@ -15,6 +16,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.deps import AuthContextDep, SessionDep
+from app.api.docs.assessment.examples import ASSESSMENT_CREATE_EXAMPLES
+from app.api.openapi_docs import request_examples
 from app.api.permissions import Permission, require_permission
 from app.crud.assessment import api as api_crud
 from app.crud.assessment.core import get_assessment_by_id
@@ -24,7 +27,6 @@ from app.models.assessment import (
     AssessmentMethod,
     AssessmentSubmitResponse,
     AssessmentSummary,
-    BatchInput,
 )
 from app.services.assessment.api import results, submission
 from app.utils import APIResponse, load_description
@@ -33,10 +35,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/assessments",
-    tags=["Assessment (API)"],
+    tags=["Assessment (Experimental)"],
 )
-
-_RESPONSE_NOT_WIRED = "RESPONSE-mode assessment is not wired yet."
 
 
 @router.post(
@@ -44,6 +44,7 @@ _RESPONSE_NOT_WIRED = "RESPONSE-mode assessment is not wired yet."
     description=load_description("assessment/create.md"),
     response_model=APIResponse[AssessmentSubmitResponse],
     dependencies=[Depends(require_permission(Permission.REQUIRE_PROJECT))],
+    openapi_extra=request_examples(ASSESSMENT_CREATE_EXAMPLES),
 )
 def create_assessment(
     request: AssessmentCreate,
@@ -52,9 +53,6 @@ def create_assessment(
 ) -> APIResponse[AssessmentSubmitResponse]:
     """Submit an assessment; the method is inferred from the input shape. The result is
     pushed to `callback_url` when one is given, and is polled from GET otherwise."""
-    if not isinstance(request.input, BatchInput):
-        raise HTTPException(status_code=501, detail=_RESPONSE_NOT_WIRED)
-
     result = submission.submit(
         session=session,
         request=request,

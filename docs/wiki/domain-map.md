@@ -23,8 +23,8 @@ APIKey → Organization, Project, User  # programmatic access
 | User | user.py | — | UserProject, APIKey, Notification |
 | APIKey | api_key.py | Organization, Project, User | auth dependency on every API route (logical) |
 | Credential | credentials.py | Organization, Project | provider clients: OpenAI/Gemini/Anthropic calls (logical); bucket providers (`google-gcp` → GCS signing, logical) |
-| Config | config/config.py | Project | ConfigVersion; LLM call path; Assessment; EvaluationRun (`config_id`) |
-| ConfigVersion | config/version.py | Config | resolved by `LLMCallConfig` saved references (logical) |
+| Config | config/config.py | Project | ConfigVersion; LLM call path; ChatbotFlowVersion agent nodes (`data.config_id`, logical); Assessment; EvaluationRun (`config_id`) |
+| ConfigVersion | config/version.py | Config | resolved by `LLMCallConfig` saved references and chatbot flow agent nodes (`data.config_id`/`data.config_version`, pinned at publish, logical) |
 | LlmCall | llm/request.py | Job, LlmChain, Org, Project | Langfuse traces (logical); analytics |
 | LlmChain | llm/request.py | Org, Project | LlmCall |
 | Job | job.py | Project | LlmCall; Assessment (RESPONSE method); Celery job execution (logical); evaluation prompt improvement (`JobType.PROMPT_IMPROVEMENT`, logical) |
@@ -37,7 +37,7 @@ APIKey → Organization, Project, User  # programmatic access
 | TTSResult | tts_evaluation.py | Run, Org, Project | human annotation UI (logical) |
 | Assessment / AssessmentRun | assessment.py | Config, AssessmentSubmission, BatchJob, Job, Org, Project | console UI (logical); webhook consumers (logical) |
 | Document | document.py | Project, Document (parent) | DocumentCollection, DocTransformationJob, FineTuning, ModelEvaluation |
-| Collection | collection.py | Project | DocumentCollection, CollectionJob; provider vector stores (logical) |
+| Collection | collection.py | Project | DocumentCollection, CollectionJob; provider vector stores (logical); rag chatbot turns search OpenAI collections by `knowledge_base_id` from the config (logical) |
 | DocumentCollection | document_collection.py | Document, Collection | RAG lookups (logical) |
 | CollectionJob | collection_job.py | Collection, Project | async collection create/delete (logical) |
 | DocTransformationJob | doc_transformation_job.py | Document | doctransform service (logical) |
@@ -50,6 +50,11 @@ APIKey → Organization, Project, User  # programmatic access
 | Language | language.py (`global.languages`) | — | EvaluationDataset, EvaluationRun, STT |
 | FeatureFlag | feature_flag.py | Org, Project | route gating (logical) |
 | Notification | notification.py | Project, User | notification service |
+| WebhookLog | webhook_log.py | Org, Project (both nullable, CASCADE) | written by `send_callback`; `resource_type` + `resource_id` point logically at any callback-emitting resource (llm_call, jobs, evaluations, assessments, chatbot sessions) |
+| Chatbot | chatbot.py | Org, Project | ChatbotFlowVersion, ChatbotSession; soft-deleted (`deleted_at`) because sessions reference it |
+| ChatbotFlowVersion | chatbot.py | Chatbot (CASCADE) | ChatbotSession (`flow_version_id`, RESTRICT); React Flow editor in kaapi-frontend (logical); Config/ConfigVersion via node `data` (logical) |
+| ChatbotSession | chatbot.py | Chatbot (RESTRICT), ChatbotFlowVersion (RESTRICT) | ChatbotSessionMessage; Celery turn worker; caller webhook (logical) |
+| ChatbotSessionMessage | chatbot.py | ChatbotSession (CASCADE) | turn history for the coordinator, onboarding and rag agents (logical) |
 
 ## External consumers (always check in blast radius)
 

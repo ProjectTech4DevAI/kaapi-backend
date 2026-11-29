@@ -35,6 +35,37 @@ from .batch_job import (
     BatchJobType,
     BatchJobUpdate,
 )
+from .chatbot import (
+    ACTIVE_CHATBOT_SESSION_UNIQUE_INDEX,
+    AGENT_NODE_TYPES,
+    CHATBOT_FLOW_VERSION_UNIQUE_CONSTRAINT,
+    CHATBOT_NAME_MAX_LENGTH,
+    CONTACT_REF_MAX_LENGTH,
+    FLOW_NODE_ID_MAX_LENGTH,
+    LIVE_CHATBOT_FLOW_VERSION_UNIQUE_INDEX,
+    Chatbot,
+    ChatbotAgentNodeData,
+    ChatbotCompletionStatusEnum,
+    ChatbotCreate,
+    ChatbotFlowEdge,
+    ChatbotFlowNode,
+    ChatbotFlowNodeTypeEnum,
+    ChatbotFlowPosition,
+    ChatbotFlowUpdate,
+    ChatbotFlowVersion,
+    ChatbotFlowVersionPublic,
+    ChatbotMessageRoleEnum,
+    ChatbotPublic,
+    ChatbotSession,
+    ChatbotSessionMessage,
+    ChatbotSessionStatusEnum,
+    ChatbotSessionSummary,
+    ChatbotUpdate,
+    CreateChatbotSessionRequest,
+    CreateChatbotSessionResponse,
+    SendChatbotSessionMessageRequest,
+    SendChatbotSessionMessageResponse,
+)
 from .collection import (
     Collection,
     CollectionIDPublic,
@@ -219,4 +250,9 @@ from .user_project import (
     UserEntry,
     UserProject,
     UserProjectPublic,
+)
+from .webhook_log import (
+    WebhookDeliveryStatusEnum,
+    WebhookLog,
+    WebhookResourceTypeEnum,
 )

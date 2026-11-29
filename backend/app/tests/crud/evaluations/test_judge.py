@@ -8,6 +8,7 @@ cannot supply. The single external boundary — the OpenAI judge completion — 
 mocked at `_create_judge_response`; parsing/prompt-composition helpers are pure.
 """
 
+import itertools
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -296,15 +297,17 @@ class TestBuildJudgeParams:
     """FR-9: system-config judging uses the fallback model + built-in ground-truth prompt.
 
     `build_judge_params` never sets a temperature, so the body never carries one.
-    The judge model has no `model_config` row, so the mapper reads it as
-    non-reasoning and drops `EVAL_JUDGE_REASONING_EFFORT` from the request.
+    The judge model is catalogued as reasoning-capable, so the mapper routes
+    `EVAL_JUDGE_REASONING_EFFORT` into `reasoning.effort`.
     """
 
     def test_defaults_to_fallback_model_and_builtin_prompt(self, db: Session) -> None:
         base_params = build_judge_params(session=db)
 
         assert base_params["model"] == settings.EVAL_JUDGE_MODEL
-        assert base_params["model"] == "gpt-5.6-luna"
+        assert base_params["reasoning"] == {
+            "effort": settings.EVAL_JUDGE_REASONING_EFFORT
+        }
         assert "temperature" not in base_params
         # Instructions are the per-row applicable-metric subset, so they are composed
         # in judge_row, never baked into the shared base params.
@@ -353,6 +356,26 @@ class TestJudgeRow:
             "output_tokens": 8,
             "total_tokens": 23,
         }
+
+    def test_returns_latency_ms(self, db: Session) -> None:
+        # Patch the module's `time`, never global perf_counter: tenacity uses it.
+        with patch(
+            "app.crud.evaluations.judge._create_judge_response",
+            return_value=_judge_response(
+                {"ground_truth": {"score": 5, "reasoning": "same meaning"}}
+            ),
+        ), patch("app.crud.evaluations.latency.time") as mock_time:
+            mock_time.perf_counter.side_effect = itertools.chain(
+                [1.0, 1.35], itertools.repeat(1.35)
+            )
+            result = judge_row(
+                openai_client=SimpleNamespace(),
+                base_params=self._base_params(db),
+                metrics=_ALL_METRICS,
+                inputs=self._gt_inputs(),
+            )
+
+        assert result.latency_ms == pytest.approx(350.0)
 
     def test_chunkless_row_judges_ground_truth_only(self, db: Session) -> None:
         captured: dict = {}

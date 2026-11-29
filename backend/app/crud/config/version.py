@@ -98,23 +98,16 @@ class ConfigVersionCrud:
             self.session.refresh(version)
 
             logger.info(
-                f"[ConfigVersionCrud.create_from_partial] Version created successfully | "
+                f"[ConfigVersionCrud.create_or_raise] Version created successfully | "
                 f"{{'config_id': '{self.config_id}', 'version_id': '{version.id}'}}"
             )
 
             return version
 
-        except Exception as e:
+        except Exception:
+            # Each error type has a central handler (DB, HTTPException, generic).
             self.session.rollback()
-            logger.error(
-                f"[ConfigVersionCrud.create_from_partial] Failed to create version | "
-                f"{{'config_id': '{self.config_id}', 'error': '{str(e)}'}}",
-                exc_info=True,
-            )
-            raise HTTPException(
-                status_code=500,
-                detail="Unexpected error occurred: failed to create version",
-            )
+            raise
 
     def _get_latest_version(self) -> ConfigVersion | None:
         """Get the latest version for the config."""
@@ -212,6 +205,11 @@ class ConfigVersionCrud:
             )
         )
         return self.session.exec(statement).one_or_none()
+
+    def read_latest(self) -> ConfigVersion | None:
+        """Read the highest non-deleted version of the configuration."""
+        self._config_exists_or_raise(self.config_id)
+        return self._get_latest_version()
 
     def read_all(self, skip: int = 0, limit: int = 100) -> list[ConfigVersionItems]:
         """

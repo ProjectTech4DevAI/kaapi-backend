@@ -162,8 +162,6 @@ class Settings(BaseSettings):
     SENTRY_TRACES_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
     SENTRY_SEND_DEFAULT_PII: bool = False
     SENTRY_ERROR_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
-    SENTRY_PROFILE_SESSION_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
-    SENTRY_PROFILE_LIFECYCLE: Literal["manual", "trace"] = "trace"
 
     # Threshold Request Rate per minute
     THRESHOLD_LLM_CALL_RATE: int = 15
@@ -183,6 +181,16 @@ class Settings(BaseSettings):
     CELERY_WORKER_PREFETCH_MULTIPLIER: int = 1
     CELERY_ENABLE_UTC: bool = True
     CELERY_TIMEZONE: str = "UTC"
+
+    # Rows synthesized at once per TTS sync task; kept low because eleven_v3 and
+    # eleven_v4 share one ElevenLabs key and its concurrent-request limit.
+    TTS_SYNC_MAX_WORKERS: int = 2
+    # A TTS row claimed (PROCESSING) longer than CELERY_TASK_TIME_LIMIT plus this
+    # grace has no live worker, so the cron fails it.
+    TTS_SYNC_STALE_GRACE_SECONDS: int = 600
+    # A queued TTS sync task can wait behind other evaluations for hours; only a
+    # lost task leaves rows PENDING this long.
+    TTS_QUEUED_STALE_SECONDS: int = 86400
 
     # callback timeouts and limits
     CALLBACK_CONNECT_TIMEOUT: int = 3
@@ -204,12 +212,10 @@ class Settings(BaseSettings):
     EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 15
     PENDING_JOB_QUERY_TIMEOUT_MS: int = 1000
 
-    # AI-assisted prompt improvement settings.
-    # See docs/srd-ai-prompt-improvement.md for the full design rationale.
-    # Platform-owned Anthropic key shared by every org/project for this feature,
-    # so prompt improvement works without per-project credentials.
+    LLM_CALL_RETENTION_HOURS: int = Field(default=168, ge=1)
+
     ANTHROPIC_API_KEY: str = ""
-    PROMPT_IMPROVEMENT_MODEL: str = "claude-opus-4-8"
+    PROMPT_IMPROVEMENT_MODEL: str = "claude-opus-5-5"
 
     # Fast evaluation (run_mode="fast") configuration.
     # See "Fast Evaluation SRD.md" for the full design rationale.
@@ -235,18 +241,29 @@ class Settings(BaseSettings):
     # Loops stalled longer are reaped; must exceed 25 hard-cap rounds worst-case time
     EVAL_ITERATION_STALL_THRESHOLD_HOURS: int = 48
 
-    EVAL_JUDGE_MODEL: str = "gpt-5.6-luna"
+    EVAL_JUDGE_MODEL: str = "gpt-6-luna"
 
-    # One of: none | minimal | low | medium | high | xhigh.
+    # One of: none | low | medium | high | xhigh | max.
     EVAL_JUDGE_REASONING_EFFORT: str = "medium"
 
-    EVAL_SUMMARY_MODEL: str = "claude-sonnet-4-6"
+    EVAL_SUMMARY_MODEL: str = "claude-sonnet-5-5"
+
+    # Enforced per-org limits (requests per minute); over-limit calls get 429
+    EVAL_RATE_LIMIT_PER_MINUTE: int = Field(default=3, ge=1)
+    PROMPT_IMPROVEMENT_RATE_LIMIT_PER_MINUTE: int = Field(default=3, ge=1)
+    # Bounds every limiter Redis call so a hung Redis fails open fast instead of stalling requests
+    RATE_LIMIT_REDIS_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0)
 
     # Judge runs alone in the single aggregate task (no response calls competing),
     # so it uses a larger pool than the response stage to finish the max dataset
     # (EVAL_FAST_MAX_UNIQUE_ROWS x duplication) well under CELERY_TASK_SOFT_TIME_LIMIT.
     # Threads are network-bound (idle-waiting on OpenAI), so a high count is cheap.
     EVAL_JUDGE_CONCURRENCY: int = 50
+
+    # Duplicate detection: bounds on its provider calls; timeouts are in seconds.
+    DEDUP_MODEL_TIMEOUT: int = 60
+    DEDUP_MODEL_ATTEMPTS: int = 3
+    DEDUP_SEARCH_TIMEOUT: int = 5
 
     @computed_field  # type: ignore[prop-decorator]
     @property

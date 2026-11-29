@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from typing import Any, NamedTuple
 import boto3
 from fastapi import UploadFile
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 from google.cloud import storage as gcs
@@ -30,6 +31,9 @@ def _mask(value: str | None) -> str:
 
 
 logger = logging.getLogger(__name__)
+
+# Single attempt so a caller's timeout bounds the whole call, not each retry.
+TIMEOUT_CLIENT_MAX_ATTEMPTS = 1
 
 
 def _attachment_disposition(filename: str) -> str:
@@ -84,6 +88,9 @@ class StoredObject(NamedTuple):
 
 
 class AmazonCloudStorageClient:
+    def __init__(self, timeout: float | None = None):
+        self.timeout = timeout
+
     @ft.cached_property
     def client(self):
         kwargs = {
@@ -97,6 +104,13 @@ class AmazonCloudStorageClient:
             )
             kwargs["aws_secret_access_key"] = os.environ.get(
                 "AWS_SECRET_ACCESS_KEY", settings.AWS_SECRET_ACCESS_KEY
+            )
+
+        if self.timeout is not None:
+            kwargs["config"] = Config(
+                connect_timeout=self.timeout,
+                read_timeout=self.timeout,
+                retries={"total_max_attempts": TIMEOUT_CLIENT_MAX_ATTEMPTS},
             )
 
         client = boto3.client("s3", **kwargs)
@@ -177,34 +191,41 @@ class SimpleStorageName:
 PENDING_PREFIX = "pending"
 PENDING_TTL_DAYS = 1
 
+LLM_AUDIO_PREFIX = "llm-audio"
+
 
 class CloudStorage(ABC):
     def __init__(self, project_id: int, storage_path: UUID):
         self.project_id = project_id
         self.storage_path = str(storage_path)
 
-    def url_for(self, file_path: Path, is_pending: bool = False) -> SimpleStorageName:
+    def url_for(
+        self, file_path: Path, root_prefix: str | None = None
+    ) -> SimpleStorageName:
         """Resolve a project-relative path into a fully qualified storage name.
 
         The single place a key is built — callers never join storage_path themselves.
 
         Args:
             file_path: Path relative to the project's storage root.
-            is_pending: Place the key under ``PENDING_PREFIX`` — the holding area for
-                uploads that have not been registered yet. An S3 lifecycle rule deletes
-                everything there after ``PENDING_TTL_DAYS`` (1 day), so pass True only
-                for objects that are meant to disappear if registration never happens.
-                Registered documents use the default (False) and are never expired.
+            root_prefix: Literal prefix placed *ahead of* storage_path, so a single
+                S3 lifecycle rule matches it across every project. ``PENDING_PREFIX``
+                is the holding area for unregistered uploads, deleted after
+                ``PENDING_TTL_DAYS``; ``LLM_AUDIO_PREFIX`` holds LLM call audio,
+                deleted after the llm_call retention window. Leave as None for
+                objects that are never expired.
         """
         if file_path.is_absolute():
             raise ValueError("file_path must be relative to the project's storage root")
         roots = (
-            (PENDING_PREFIX, self.storage_path) if is_pending else (self.storage_path,)
+            (root_prefix, self.storage_path) if root_prefix else (self.storage_path,)
         )
         return SimpleStorageName(Path(*roots, file_path).as_posix())
 
     @abstractmethod
-    def put(self, source: UploadFile, filepath: Path) -> SimpleStorageName:
+    def put(
+        self, source: UploadFile, filepath: Path, root_prefix: str | None = None
+    ) -> SimpleStorageName:
         """Upload a file to storage"""
         pass
 
@@ -265,12 +286,16 @@ class CloudStorage(ABC):
 
 
 class AmazonCloudStorage(CloudStorage):
-    def __init__(self, project_id: int, storage_path: UUID):
+    def __init__(
+        self, project_id: int, storage_path: UUID, timeout: float | None = None
+    ):
         super().__init__(project_id, storage_path)
-        self.aws = AmazonCloudStorageClient()
+        self.aws = AmazonCloudStorageClient(timeout=timeout)
 
-    def put(self, source: UploadFile, file_path: Path) -> SimpleStorageName:
-        destination = self.url_for(file_path)
+    def put(
+        self, source: UploadFile, file_path: Path, root_prefix: str | None = None
+    ) -> SimpleStorageName:
+        destination = self.url_for(file_path, root_prefix=root_prefix)
         kwargs = asdict(destination)
 
         try:
@@ -424,7 +449,7 @@ class AmazonCloudStorage(CloudStorage):
         """
         expires_in = min(expires_in, self.MAX_SIGNED_URL_EXPIRY)
 
-        name = self.url_for(file_path, is_pending=True)
+        name = self.url_for(file_path, root_prefix=PENDING_PREFIX)
         encoded = quote(filename)
         meta_field = f"x-amz-meta-{FILENAME_METADATA_KEY}"
         try:
@@ -485,9 +510,12 @@ class AmazonCloudStorage(CloudStorage):
             raise _to_storage_error(err, url) from err
 
 
-def get_cloud_storage(session: Session, project_id: int) -> CloudStorage:
+def get_cloud_storage(
+    session: Session, project_id: int, timeout: float | None = None
+) -> CloudStorage:
     """
     Method to create and configure a cloud storage instance.
+    `timeout` (seconds) caps S3 connect/read with no retries; None keeps botocore defaults.
     """
     # Lazy import to avoid a top-level cycle: storage.py is imported from
     # app.services.llm.providers.google_gcp, which itself is wired into the
@@ -501,7 +529,9 @@ def get_cloud_storage(session: Session, project_id: int) -> CloudStorage:
     storage_path = project.storage_path
 
     try:
-        return AmazonCloudStorage(project_id=project_id, storage_path=storage_path)
+        return AmazonCloudStorage(
+            project_id=project_id, storage_path=storage_path, timeout=timeout
+        )
     except Exception as err:
         logger.error(
             f"[get_cloud_storage] Failed to initialize storage for project_id={project_id}: {err}",

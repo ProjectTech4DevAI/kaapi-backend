@@ -1,4 +1,5 @@
 import base64
+import copy
 import json
 import logging
 import socket
@@ -16,10 +17,12 @@ from celery.exceptions import SoftTimeLimitExceeded
 from gevent import Timeout
 from opentelemetry import trace
 from sqlmodel import Session
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.celery.utils import start_llm_chain_job, start_llm_job
 from app.core.db import engine
 from app.core.providers import Provider
+from app.core.retry import is_transient
 from app.core.langfuse.langfuse import observe_llm_execution
 from app.core.telemetry import (
     LogModuleEnum,
@@ -44,7 +47,14 @@ from app.crud.llm import (
     save_rephrase_guardrail_call,
 )
 from app.crud.llm_chain import create_llm_chain, update_llm_chain_status
-from app.models import JobStatus, JobType, JobUpdate, LLMCallRequest, LLMChainRequest
+from app.models import (
+    JobStatus,
+    JobType,
+    JobUpdate,
+    LLMCallRequest,
+    LLMChainRequest,
+    WebhookResourceTypeEnum,
+)
 from app.models.llm.request import (
     AudioInput,
     ChainStatus,
@@ -62,6 +72,7 @@ from app.models.llm.request import (
 )
 from app.core.cloud.storage import get_cloud_storage
 from app.core.storage_utils import upload_audio_bytes_to_s3
+from app.models.llm.constants import LlmAudioKindEnum
 from app.models.llm.response import (
     AudioOutput,
     LLMCallResponse,
@@ -187,7 +198,7 @@ def start_job(
             job_update = JobUpdate(status=JobStatus.FAILED, error_message=str(e))
             job_crud.update(job_id=job.id, job_update=job_update)
             raise HTTPException(
-                status_code=500, detail="Internal server error while executing LLM call"
+                status_code=503, detail="Could not queue the LLM call. Retry shortly."
             )
 
         _set_traceability_attributes(span, task_id=str(task_id))
@@ -248,8 +259,8 @@ def start_chain_job(
             job_update = JobUpdate(status=JobStatus.FAILED, error_message=str(e))
             job_crud.update(job_id=job.id, job_update=job_update)
             raise HTTPException(
-                status_code=500,
-                detail="Internal server error while executing LLM chain job",
+                status_code=503,
+                detail="Could not queue the LLM chain job. Retry shortly.",
             )
 
         _set_traceability_attributes(span, task_id=str(task_id))
@@ -266,6 +277,8 @@ def handle_job_error(
     organization_id: int | None = None,
     project_id: int | None = None,
     chain_id: UUID | None = None,
+    request_metadata: dict[str, Any] | None = None,
+    resource_type: WebhookResourceTypeEnum = WebhookResourceTypeEnum.LLM_CALL,
 ) -> dict:
     """Handle job failure uniformly — send callback and update DB."""
     with Session(engine) as session:
@@ -307,6 +320,11 @@ def handle_job_error(
                 callback_url=callback_url,
                 data=callback_response.model_dump(),
                 webhook_secret=webhook_secret,
+                resource_type=resource_type,
+                resource_id=str(job_id),
+                project_id=project_id,
+                organization_id=organization_id,
+                request_metadata=request_metadata,
             )
 
     return callback_response.model_dump()
@@ -859,6 +877,28 @@ def _run_output_guardrails(
     return result
 
 
+# ReadTimeout isn't retried: the proxy may already have run (and billed) the call.
+@retry(
+    stop=stop_after_attempt(4),
+    wait=wait_exponential(max=10),
+    retry=retry_if_exception(is_transient),
+    reraise=True,
+)
+def _post_to_proxy(url: str, api_key: str, input_text: str) -> dict:
+    with httpx.Client(timeout=60.0) as client:
+        resp = client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={"input": input_text},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
 def _execute_proxy_call(
     session: Session,
     *,
@@ -918,6 +958,10 @@ def _execute_proxy_call(
         )
         return BlockResult(error=f"Failed to create LLM call record: {str(e)}")
 
+    # End the read transaction so no pooled connection sits idle during the proxy
+    # request and its retry backoff; nothing is pending, so this only releases it.
+    session.commit()
+
     ctx.metrics_started(provider=Provider.PROXY.value, model="")
     proxy_data: dict | None = None
 
@@ -927,18 +971,9 @@ def _execute_proxy_call(
 
         try:
             with suppress_http_instrumentation():
-                with httpx.Client(timeout=60.0) as client:
-                    resp = client.post(
-                        client_llm_url,
-                        headers={
-                            "Authorization": f"Bearer {creds['api_key']}",
-                            "Content-Type": "application/json",
-                            "Accept": "application/json",
-                        },
-                        json={"input": query.input.content.value},
-                    )
-                    resp.raise_for_status()
-                    proxy_data = resp.json()
+                proxy_data = _post_to_proxy(
+                    client_llm_url, creds["api_key"], query.input.content.value
+                )
         except httpx.HTTPError as e:
             proxy_span.record_exception(e)
             proxy_span.set_status(trace.Status(trace.StatusCode.ERROR, str(e)))
@@ -950,7 +985,8 @@ def _execute_proxy_call(
             return BlockResult(
                 error=f"Proxy call failed: {str(e)}",
                 llm_call_id=ctx.llm_call_id,
-                retryable=True,
+                # Transient failures were already retried; don't stack fast-eval retries.
+                retryable=not is_transient(e),
             )
 
     try:
@@ -1082,13 +1118,12 @@ def _upload_stt_input(session: Session, query: QueryParams, ctx: _CallContext) -
             stt_bytes = base64.b64decode(query.input.content.value)
 
         storage = get_cloud_storage(session, ctx.project_id)
-        subfolder_path = f"orgs/{ctx.organization_id}/{ctx.project_id}/audio/stt"
         s3_url = upload_audio_bytes_to_s3(
             storage,
             stt_bytes,
             ctx.llm_call_id,
             query.input.content.mime_type,
-            subfolder_path,
+            LlmAudioKindEnum.STT,
         )
         if s3_url:
             stt_input_record = json.dumps(
@@ -1121,13 +1156,12 @@ def _upload_tts_output(output: AudioOutput, ctx: _CallContext) -> dict | None:
         with Session(engine) as s3_session:
             storage = get_cloud_storage(s3_session, ctx.project_id)
         tts_bytes = base64.b64decode(output.content.value)
-        subfolder_path = f"orgs/{ctx.organization_id}/{ctx.project_id}/audio/tts"
         s3_url = upload_audio_bytes_to_s3(
             storage,
             tts_bytes,
             ctx.llm_call_id,
             output.content.mime_type,
-            subfolder_path,
+            LlmAudioKindEnum.TTS,
         )
         if s3_url:
             output.content.uri = s3_url
@@ -1414,7 +1448,8 @@ def execute_llm_call(
     except (Timeout, SoftTimeLimitExceeded):
         raise
     except HTTPException as e:
-        logger.error(
+        log = logger.error if e.status_code >= 500 else logger.warning
+        log(
             f"[execute_llm_call] HTTP error: {e.detail} | job_id={job_id}",
             exc_info=True,
         )
@@ -1444,6 +1479,8 @@ def execute_job(
         dict: Serialized APIResponse[LLMCallResponse] on success, APIResponse[None] on failure
     """
     request = LLMCallRequest(**request_data)
+    # Input guardrails merge into request.request_metadata in place; keep the client's copy for webhook_log.
+    client_request_metadata = copy.deepcopy(request.request_metadata)
     job_uuid = UUID(job_id)
     callback_url_str = str(request.callback_url) if request.callback_url else None
 
@@ -1536,6 +1573,11 @@ def execute_job(
                             callback_url=callback_url_str,
                             data=callback_response.model_dump(),
                             webhook_secret=webhook_secret,
+                            resource_type=WebhookResourceTypeEnum.LLM_CALL,
+                            resource_id=str(job_uuid),
+                            project_id=project_id,
+                            organization_id=organization_id,
+                            request_metadata=client_request_metadata,
                         )
 
                 with Session(engine) as session:
@@ -1558,6 +1600,7 @@ def execute_job(
                 callback_response,
                 organization_id=organization_id,
                 project_id=project_id,
+                request_metadata=client_request_metadata,
             )
 
         except (Timeout, SoftTimeLimitExceeded):
@@ -1574,6 +1617,7 @@ def execute_job(
                 callback_response,
                 organization_id=organization_id,
                 project_id=project_id,
+                request_metadata=client_request_metadata,
             )
             raise
 
@@ -1592,6 +1636,7 @@ def execute_job(
                 callback_response,
                 organization_id=organization_id,
                 project_id=project_id,
+                request_metadata=client_request_metadata,
             )
         finally:
             # Ensure task spans are pushed promptly so Sentry dashboards update faster.
@@ -1616,6 +1661,8 @@ def execute_chain_job(
     from app.services.llm.chain.executor import ChainExecutor
 
     request = LLMChainRequest(**request_data)
+    # Input guardrails merge into request.request_metadata in place; keep the client's copy for webhook_log.
+    client_request_metadata = copy.deepcopy(request.request_metadata)
     job_uuid = UUID(job_id)
     callback_url_str = str(request.callback_url) if request.callback_url else None
     chain_uuid = None
@@ -1695,6 +1742,7 @@ def execute_chain_job(
                     index=i,
                     context=context,
                     include_provider_raw_response=block.include_provider_raw_response,
+                    conversation=block.conversation,
                 )
                 for i, block in enumerate(request.blocks)
             ]
@@ -1720,6 +1768,8 @@ def execute_chain_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 chain_id=chain_uuid,
+                resource_type=WebhookResourceTypeEnum.LLM_CHAIN,
+                request_metadata=client_request_metadata,
             )
             raise
 
@@ -1740,6 +1790,8 @@ def execute_chain_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 chain_id=chain_uuid,
+                resource_type=WebhookResourceTypeEnum.LLM_CHAIN,
+                request_metadata=client_request_metadata,
             )
         finally:
             # Ensure task spans are pushed promptly so Sentry dashboards update faster.

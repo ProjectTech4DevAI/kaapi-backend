@@ -2,7 +2,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.core.config import settings
-from app.core.providers import Provider
+from app.models.provider_credentials import Provider
 from app.models.credentials import Credential
 from app.core.security import decrypt_credentials
 from app.tests.utils.utils import generate_random_string
@@ -237,7 +237,7 @@ def test_duplicate_credential_creation_fails(
     client: TestClient,
     user_api_key: TestAuthContext,
 ) -> None:
-    """Test that creating duplicate credentials fails with 400."""
+    """Test that creating duplicate credentials fails with 409."""
     api_key = "sk-" + generate_random_string(10)
     duplicate_credential = {
         "organization_id": user_api_key.organization_id,
@@ -257,7 +257,7 @@ def test_duplicate_credential_creation_fails(
         headers={"X-API-KEY": user_api_key.key},
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 409
     assert "already exist" in response.json()["error"]
 
 

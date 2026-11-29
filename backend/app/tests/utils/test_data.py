@@ -1,6 +1,8 @@
+from typing import Any
+
 from sqlmodel import Session
 
-from app.core.providers import Provider
+from app.models.provider_credentials import Provider
 from app.crud import (
     APIKeyCrud,
     create_fine_tuning_job,
@@ -20,6 +22,7 @@ from app.models import (
     Credential,
     CredsCreate,
     EvaluationDataset,
+    EvaluationRun,
     FineTuning,
     FineTuningJobCreate,
     ModelEvaluation,
@@ -54,21 +57,20 @@ def create_test_organization(db: Session) -> Organization:
     return create_organization(session=db, org_create=org_in)
 
 
-def create_test_project(db: Session) -> Project:
+def create_test_project(db: Session, organization_id: int | None = None) -> Project:
     """
-    Creates and returns a test project under a newly created test organization.
-
-    Persists both the organization and the project to the database.
-
+    Creates and returns a test project under `organization_id`, or under a newly
+    created test organization when omitted.
     """
-    org = create_test_organization(db)
+    if organization_id is None:
+        organization_id = create_test_organization(db).id
     name = f"TestProject-{random_lower_string()}"
     project_description = "This is a test project description."
     project_in = ProjectCreate(
         name=name,
         description=project_description,
         is_active=True,
-        organization_id=org.id,
+        organization_id=organization_id,
     )
     return create_project(session=db, project_create=project_in)
 
@@ -328,6 +330,17 @@ def create_test_config(
     return config
 
 
+def build_anthropic_text_config_blob(**params: Any) -> ConfigBlob:
+    """Kaapi-format Anthropic text config — the only shape the chatbot accepts."""
+    return ConfigBlob(
+        completion=build_kaapi_completion_config(
+            provider="anthropic",
+            type="text",
+            params={"model": "claude-sonnet-4-6", **params},
+        )
+    )
+
+
 def create_test_version(
     db: Session,
     config_id: int,
@@ -460,3 +473,30 @@ def create_test_evaluation_dataset(
     db.commit()
     db.refresh(dataset)
     return dataset
+
+
+def create_test_evaluation_run(
+    db: Session,
+    organization_id: int,
+    project_id: int,
+    status: str = "processing",
+) -> EvaluationRun:
+    """Persist an EvaluationRun backed by a real dataset and stored config."""
+    dataset = create_test_evaluation_dataset(
+        db=db, organization_id=organization_id, project_id=project_id
+    )
+    config = create_test_config(db, project_id=project_id)
+    eval_run = EvaluationRun(
+        run_name=f"test_run_{random_lower_string()}",
+        dataset_name=dataset.name,
+        dataset_id=dataset.id,
+        config_id=config.id,
+        config_version=1,
+        status=status,
+        organization_id=organization_id,
+        project_id=project_id,
+    )
+    db.add(eval_run)
+    db.commit()
+    db.refresh(eval_run)
+    return eval_run

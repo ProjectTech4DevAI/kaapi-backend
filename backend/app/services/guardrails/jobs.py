@@ -1,9 +1,10 @@
+import json
 import logging
+from fastapi import HTTPException
 from typing import Any
 from uuid import UUID, uuid4
 
 from asgi_correlation_id import correlation_id
-from fastapi import HTTPException
 from opentelemetry import trace
 from sqlmodel import Session
 
@@ -11,7 +12,7 @@ from app.celery.utils import start_guardrails_job
 from app.core.db import engine
 from app.core.telemetry import log_context
 from app.crud.jobs import JobCrud
-from app.models import Job, JobStatus, JobType, JobUpdate
+from app.models import Job, JobStatus, JobType, JobUpdate, WebhookResourceTypeEnum
 from app.models.guardrails import (
     GuardrailsCallbackData,
     GuardrailsCallbackResponse,
@@ -19,10 +20,13 @@ from app.models.guardrails import (
     GuardrailsOutput,
     GuardrailsOutputContent,
     GuardrailsRequest,
-    GuardrailValidator,
 )
-from app.models.llm.request import Validator
-from app.services.llm.guardrails import GuardrailsOutcome, apply_guardrails
+from app.models.llm.request import InlineValidator, Validator
+from app.services.llm.guardrails import (
+    GuardrailsOutcome,
+    apply_guardrails,
+    summarize_validator_results,
+)
 from app.utils import APIResponse, get_webhook_secret, send_callback
 
 logger = logging.getLogger(__name__)
@@ -85,8 +89,8 @@ def start_job(
                 job_update=JobUpdate(status=JobStatus.FAILED, error_message=str(e)),
             )
             raise HTTPException(
-                status_code=500,
-                detail="Internal server error while scheduling guardrails job",
+                status_code=503,
+                detail="Could not queue the guardrails job. Retry shortly.",
             )
 
         logger.info(
@@ -154,9 +158,11 @@ def _build_callback_payload(
 
 def _send_failure_callback(
     *,
+    job_id: UUID,
     callback_url: str | None,
     error: str,
     request_metadata: dict[str, Any] | None,
+    client_request_metadata: dict[str, Any] | None,
     project_id: int,
     organization_id: int,
 ) -> None:
@@ -173,13 +179,20 @@ def _send_failure_callback(
             callback_url=callback_url,
             data=payload,
             webhook_secret=webhook_secret,
+            resource_type=WebhookResourceTypeEnum.GUARDRAILS,
+            resource_id=str(job_id),
+            project_id=project_id,
+            organization_id=organization_id,
+            request_metadata=client_request_metadata,
         )
 
 
 def _dispatch_success_callback(
     *,
+    job_id: UUID,
     callback_url: str | None,
     payload: dict[str, Any],
+    client_request_metadata: dict[str, Any] | None,
     project_id: int,
     organization_id: int,
 ) -> None:
@@ -193,6 +206,11 @@ def _dispatch_success_callback(
             callback_url=callback_url,
             data=payload,
             webhook_secret=webhook_secret,
+            resource_type=WebhookResourceTypeEnum.GUARDRAILS,
+            resource_id=str(job_id),
+            project_id=project_id,
+            organization_id=organization_id,
+            request_metadata=client_request_metadata,
         )
 
 
@@ -203,26 +221,35 @@ def _update_job(job_uuid: UUID, **fields: Any) -> None:
 
 
 def _dedupe_validators(
-    config: list[GuardrailValidator],
-) -> tuple[list[Validator], list[str]]:
-    """Drop duplicate validator IDs (preserve order) to avoid double-billing upstream.
+    config: list[Validator | InlineValidator],
+) -> tuple[list[Validator | InlineValidator], list[str]]:
+    """Drop duplicate validators (preserve order) to avoid double-billing upstream.
 
+    Refs are keyed by ID, inline specs by their full canonical JSON.
     Returns the unique validators plus any caller-facing warnings.
     """
-    seen_ids: set[UUID] = set()
-    validators: list[Validator] = []
+    seen_keys: set[str] = set()
+    validators: list[Validator | InlineValidator] = []
     duplicates = 0
-    for g in config:
-        if g.validator_config_id in seen_ids:
+    for validator in config:
+        # A disabled entry must not claim the key and shadow an enabled duplicate.
+        if not validator.is_enabled:
+            continue
+        key = (
+            str(validator.validator_config_id)
+            if isinstance(validator, Validator)
+            else json.dumps(validator.model_dump(mode="json"), sort_keys=True)
+        )
+        if key in seen_keys:
             duplicates += 1
             continue
-        seen_ids.add(g.validator_config_id)
-        validators.append(Validator(validator_config_id=g.validator_config_id))
+        seen_keys.add(key)
+        validators.append(validator)
 
     warnings: list[str] = []
     if duplicates:
         warnings.append(
-            f"Request contained {duplicates} duplicate validator_config_id "
+            f"Request contained {duplicates} duplicate validator "
             "entries; duplicates were ignored before calling the guardrails service."
         )
     if not validators:
@@ -259,6 +286,7 @@ def _fail_job(
     error: str,
     callback_url: str | None,
     request_metadata: dict[str, Any] | None,
+    client_request_metadata: dict[str, Any] | None,
     project_id: int,
     organization_id: int,
     meta: dict[str, Any] | None = None,
@@ -272,9 +300,11 @@ def _fail_job(
         fields["meta"] = meta
     _update_job(job_uuid, **fields)
     _send_failure_callback(
+        job_id=job_uuid,
         callback_url=callback_url,
         error=error,
         request_metadata=request_metadata,
+        client_request_metadata=client_request_metadata,
         project_id=project_id,
         organization_id=organization_id,
     )
@@ -338,12 +368,24 @@ def execute_job(
                 error=str(e),
                 callback_url=callback_url,
                 request_metadata=request.request_metadata,
+                client_request_metadata=request.request_metadata,
                 project_id=project_id,
                 organization_id=organization_id,
             )
 
         warnings += _outcome_warnings(outcome, bool(validators))
         request_json = request.model_dump(mode="json")
+        # Same `applied` gate as /llm/call: a bypassed service has no validator results.
+        guardrail_block: dict[str, Any] | None = None
+        if request.include_guardrail_metadata and outcome.applied:
+            guardrail_block = {
+                "input_from_user": request.text,
+                "output_to_user": outcome.safe_text,
+                "validators": summarize_validator_results(outcome),
+            }
+        callback_metadata = dict(request.request_metadata or {})
+        if guardrail_block:
+            callback_metadata["guardrail"] = guardrail_block
 
         # 4. Hard block: guardrails service rejected the text.
         if outcome.error is not None:
@@ -352,10 +394,15 @@ def execute_job(
                 job_uuid=job_uuid,
                 error=outcome.error,
                 callback_url=callback_url,
-                request_metadata=request.request_metadata,
+                request_metadata=callback_metadata,
+                client_request_metadata=request.request_metadata,
                 project_id=project_id,
                 organization_id=organization_id,
-                meta={"request": request_json, "response": outcome.raw},
+                meta={
+                    "request": request_json,
+                    "response": outcome.raw,
+                    "callback": {"guardrail": guardrail_block},
+                },
             )
 
         # 5. Success: persist sanitised result and dispatch the success callback.
@@ -366,7 +413,7 @@ def execute_job(
             response_id=response_id,
             safe_text=safe_text,
             raw=outcome.raw,
-            request_metadata=request.request_metadata,
+            request_metadata=callback_metadata,
             warnings=warnings,
         )
         _update_job(
@@ -379,12 +426,15 @@ def execute_job(
                     "response_id": response_id,
                     "delivered": callback_url is not None,
                     "warnings": warnings,
+                    "guardrail": guardrail_block,
                 },
             },
         )
         _dispatch_success_callback(
+            job_id=job_uuid,
             callback_url=callback_url,
             payload=callback_payload,
+            client_request_metadata=request.request_metadata,
             project_id=project_id,
             organization_id=organization_id,
         )

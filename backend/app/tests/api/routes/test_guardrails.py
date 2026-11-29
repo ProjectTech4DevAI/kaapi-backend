@@ -187,6 +187,42 @@ def test_apply_guardrails_malformed_validator_id_422(
     assert resp.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "config",
+    [
+        [{"type": "pii_remover", "on_fail": "fix"}],
+        [{"validator_config_id": VALIDATOR_ID}, {"type": "uli_slur_match"}],
+        # Legacy bookkeeping fields are ignored, not rejected.
+        [{"validator_config_id": VALIDATOR_ID, "type": "input_guardrail", "tag": "x"}],
+    ],
+    ids=["inline", "mixed", "legacy_type_tag"],
+)
+def test_apply_guardrails_accepts_ref_and_inline_entries(
+    client: TestClient, user_api_key_header: dict[str, str], config: list[dict]
+) -> None:
+    with patch("app.api.routes.guardrails.start_job") as mock_start:
+        mock_start.return_value = _stub_job()
+        resp = client.post(
+            "api/v1/guardrails",
+            json=_payload(config=config),
+            headers=user_api_key_header,
+        )
+
+    assert resp.status_code == 200
+    mock_start.assert_called_once()
+
+
+def test_apply_guardrails_unknown_inline_type_422(
+    client: TestClient, user_api_key_header: dict[str, str]
+) -> None:
+    resp = client.post(
+        "api/v1/guardrails",
+        json=_payload(config=[{"type": "not_a_validator"}]),
+        headers=user_api_key_header,
+    )
+    assert resp.status_code == 422
+
+
 def test_apply_guardrails_requires_auth(client: TestClient) -> None:
     resp = client.post("api/v1/guardrails", json=_payload())
     assert resp.status_code in (401, 403)
@@ -283,6 +319,37 @@ def test_get_guardrails_success_falls_back_to_original_text(
         "value"
     ]
     assert value == "hello world"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [{"input_from_user": "hi", "output_to_user": "hi", "validators": []}, None],
+    ids=["stored", "absent"],
+)
+def test_get_guardrails_success_returns_guardrail_metadata(
+    client: TestClient,
+    db: Session,
+    user_api_key: TestAuthContext,
+    user_api_key_header: dict[str, str],
+    stored: dict | None,
+) -> None:
+    callback: dict = {"response_id": "r", "delivered": False, "warnings": []}
+    if stored is not None:
+        callback["guardrail"] = stored
+    job = _seed_guardrails_job(
+        db,
+        project_id=user_api_key.project_id,
+        status=JobStatus.SUCCESS,
+        meta={
+            "request": {"text": "hi"},
+            "response": {"data": {}},
+            "callback": callback,
+        },
+    )
+
+    resp = client.get(f"api/v1/guardrails/{job.id}", headers=user_api_key_header)
+    assert resp.status_code == 200
+    assert resp.json()["data"]["guardrail_metadata"] == stored
 
 
 def test_get_guardrails_failed_returns_error_message(

@@ -1,8 +1,8 @@
-"""Webhook delivery for the BATCH API-client path.
+"""Webhook delivery for the API-client path.
 
 POSTs the ``AssessmentCallback`` envelope to the client's callback_url on completion via
 the shared SSRF-guarded ``send_callback`` (HMAC-signed with the project webhook secret) —
-the same transport the response path uses. One inline attempt, no retry.
+the same transport the response path uses. The sender retries up to 4 times with backoff.
 """
 
 import logging
@@ -12,10 +12,11 @@ from sqlmodel import Session
 
 from app.models.assessment import (
     Assessment,
-    AssessmentBatchResult,
     AssessmentCallback,
+    AssessmentResultData,
     AssessmentStatus,
 )
+from app.models.webhook_log import WebhookResourceTypeEnum
 from app.services.assessment.api.result_files import presign_result_files
 from app.utils import get_webhook_secret, send_callback
 
@@ -26,7 +27,7 @@ def deliver(
     *,
     session: Session,
     assessment: Assessment,
-    result: AssessmentBatchResult,
+    result: AssessmentResultData | None,
     callback_url: str,
     request_metadata: dict[str, JsonValue] | None,
     failure_message: str | None,
@@ -66,6 +67,11 @@ def deliver(
             "metadata": {"files": files.model_dump()} if files else None,
         },
         webhook_secret=webhook_secret,
+        resource_type=WebhookResourceTypeEnum.ASSESSMENT,
+        resource_id=str(assessment.id),
+        project_id=assessment.project_id,
+        organization_id=assessment.organization_id,
+        request_metadata=request_metadata,
     )
     logger.info(
         "[deliver] Callback %s | assessment_id=%s | status=%s | files=%s",
