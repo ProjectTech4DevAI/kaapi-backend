@@ -147,17 +147,19 @@ def initialize_worker_process(**_) -> None:
 
     - Initialize Sentry so task transactions, errors, and logs ship to Sentry.
     - Set up OpenTelemetry so Celery tasks emit spans bridged into Sentry.
-    - Pre-import LLM modules so first-call latency doesn't pay a cold-import cost.
     """
     _initialize_worker_observability()
-
-    import app.services.llm.jobs  # noqa: F401
 
 
 @worker_init.connect
 def initialize_worker(**_) -> None:
-    """Initialize worker observability for non-prefork pools (e.g. gevent)."""
+    """Initialize the worker main process; runs before the prefork pool forks."""
     _initialize_worker_observability()
+
+    # Imported once here so forked children inherit it; a per-child cold import
+    # under CPU pressure outlasts worker_proc_alive_timeout and triggers a
+    # SIGKILL/refork loop (#1356).
+    import app.services.llm.jobs  # noqa: F401
 
 
 # Create Celery instance
