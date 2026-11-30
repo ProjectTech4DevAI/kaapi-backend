@@ -1,6 +1,8 @@
 import base64
+import json
 import logging
-from typing import Any
+import uuid
+from typing import Any, NotRequired, TypedDict, cast
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -36,10 +38,41 @@ from app.models.llm.constants import (
     DEFAULT_TTS_VOICE,
     CompletionType,
 )
+from app.crud.model_config import NATIVE_PROVIDER_SUFFIX
+from app.models.llm.decision import (
+    DECISION_QUESTION_ID,
+    DecisionContent,
+    DecisionOutput,
+)
 from app.models.llm.response import AudioContent, AudioOutput
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
+
+
+class _GeminiDecisionAnswer(TypedDict):
+    choice: str
+    confidence: NotRequired[float]
+    probabilities: NotRequired[dict[str, float]]
+
+
+class _GeminiPromptFeedback(TypedDict, total=False):
+    block_reason: str
+    block_reason_message: str
+
+
+class _GeminiDecisionUsage(TypedDict, total=False):
+    total_input_tokens: int
+    total_output_tokens: int
+    total_tokens: int
+
+
+class _GeminiDecisionResponse(TypedDict):
+    """JSON body of POST /v1beta/decisions; only the fields Kaapi reads."""
+
+    answers: NotRequired[dict[str, _GeminiDecisionAnswer]]
+    prompt_feedback: NotRequired[_GeminiPromptFeedback]
+    usage: NotRequired[_GeminiDecisionUsage]
 
 
 class GoogleAIProvider(BaseProvider):
@@ -552,6 +585,95 @@ class GoogleAIProvider(BaseProvider):
         )
         return llm_response, None
 
+    def _execute_decision(
+        self,
+        completion_config: NativeCompletionConfig,
+        resolved_input: str | list[ContentPart] | MultiModalInput,
+        include_provider_raw_response: bool = False,
+    ) -> tuple[LLMCallResponse | None, str | None]:
+        """Ask one Decision question; SDK errors bubble up to `execute`."""
+        # Client-facing name (google-aistudio), not the internal native one.
+        provider = completion_config.provider.removesuffix(NATIVE_PROVIDER_SUFFIX)
+        params = completion_config.params
+        model = params["model"]
+        parts: list[ContentPart]
+        if isinstance(resolved_input, MultiModalInput):
+            parts = list(resolved_input.parts)
+        elif isinstance(resolved_input, list):
+            parts = list(resolved_input)
+        else:
+            text_part: ContentPart = TextContent(value=resolved_input)
+            parts = [text_part]
+
+        # client.decisions arrives in google-genai 3.x; the 2.x client's request()
+        # keeps auth and retries, and already targets v1beta, the only version serving it.
+        http_response = (
+            self.client._api_client.request(  # pyright: ignore[reportPrivateUsage]
+                "post",
+                "decisions",
+                {
+                    "model": model,
+                    "input": self.format_parts(parts),
+                    "questions": params["questions"],
+                },
+            )
+        )
+        if not http_response.body:
+            error_message = (
+                "[GEMINI] Decision response was empty. Retry the request; if the "
+                "issue persists, contact Kaapi."
+            )
+            logger.warning(
+                f"[GoogleAIProvider._execute_decision] {error_message} | "
+                f"provider={provider}, model={model}"
+            )
+            return None, error_message
+        response = cast(_GeminiDecisionResponse, json.loads(http_response.body))
+
+        feedback = response.get("prompt_feedback", {})
+        block_reason = feedback.get("block_reason")
+        answer = response.get("answers", {}).get(DECISION_QUESTION_ID)
+        if block_reason or answer is None:
+            error_message = (
+                f"[GEMINI] Input blocked by Gemini (block_reason={block_reason}): "
+                f"{feedback.get('block_reason_message', '')}. Review the input and retry."
+            )
+            logger.warning(
+                f"[GoogleAIProvider._execute_decision] {error_message} | "
+                f"provider={provider}, model={model}"
+            )
+            return None, error_message
+
+        usage = response.get("usage", {})
+        llm_response = LLMCallResponse(
+            response=LLMResponse(
+                provider_response_id=f"google-aistudio-decision-{uuid.uuid4().hex}",
+                model=model,
+                provider=provider,
+                output=DecisionOutput(
+                    content=DecisionContent(
+                        decision_type=params["decision_type"],
+                        choice=answer["choice"],
+                        confidence=answer.get("confidence"),
+                        probabilities=answer.get("probabilities", {}),
+                    )
+                ),
+            ),
+            usage=Usage(
+                input_tokens=usage.get("total_input_tokens", 0),
+                output_tokens=usage.get("total_output_tokens", 0),
+                total_tokens=usage.get("total_tokens", 0),
+            ),
+        )
+        if include_provider_raw_response:
+            llm_response.provider_raw_response = cast(dict[str, object], response)
+
+        logger.info(
+            f"[GoogleAIProvider._execute_decision] Decision answered | "
+            f"provider={provider}, model={model}, choice={answer['choice']}"
+        )
+        return llm_response, None
+
     def execute(
         self,
         completion_config: NativeCompletionConfig,
@@ -577,6 +699,13 @@ class GoogleAIProvider(BaseProvider):
 
             elif completion_type == CompletionType.TEXT:
                 return self._execute_text(
+                    completion_config=completion_config,
+                    resolved_input=resolved_input,
+                    include_provider_raw_response=include_provider_raw_response,
+                )
+
+            elif completion_type == CompletionType.DECISION:
+                return self._execute_decision(
                     completion_config=completion_config,
                     resolved_input=resolved_input,
                     include_provider_raw_response=include_provider_raw_response,
@@ -760,7 +889,7 @@ class GoogleAIProvider(BaseProvider):
 
         error_message = (
             f"[KAAPI] Unsupported completion type '{completion_type}' for "
-            f"Gemini. Use one of: text, stt, tts."
+            f"Gemini. Use one of: text, stt, tts, decision."
         )
         logger.warning(
             f"[GoogleAIProvider.execute] {error_message} | provider={provider}"

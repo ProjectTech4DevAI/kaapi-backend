@@ -9,6 +9,7 @@ from typing import Literal, Annotated
 
 from sqlmodel import SQLModel, Field
 
+from app.models.llm.decision import DecisionOutput
 from app.models.llm.request import AudioContent, TextContent
 
 
@@ -37,7 +38,9 @@ class AudioOutput(SQLModel):
 
 
 # Type alias for LLM output (discriminated union)
-LLMOutput = Annotated[TextOutput | AudioOutput, Field(discriminator="type")]
+LLMOutput = Annotated[
+    TextOutput | AudioOutput | DecisionOutput, Field(discriminator="type")
+]
 
 
 class LLMResponse(SQLModel):

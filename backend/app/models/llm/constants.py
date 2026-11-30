@@ -65,6 +65,7 @@ class CompletionType(StrEnum):
     TEXT = "text"
     STT = "stt"
     TTS = "tts"
+    DECISION = "decision"
 
 
 class Modality(StrEnum):

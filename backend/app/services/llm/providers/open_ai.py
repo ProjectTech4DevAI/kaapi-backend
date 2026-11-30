@@ -1,5 +1,6 @@
 import logging
-from typing import Any
+import uuid
+from typing import Any, NotRequired, TypedDict, cast
 
 import openai
 from openai import OpenAI
@@ -16,10 +17,42 @@ from app.models.llm import (
     ImageContent,
     PDFContent,
 )
-from app.models.llm.constants import DEFAULT_TEXT_MODELS
+from app.crud.model_config import NATIVE_PROVIDER_SUFFIX
+from app.models.llm.constants import DEFAULT_TEXT_MODELS, CompletionType
+from app.models.llm.decision import (
+    DECISION_IMAGE_DETAIL,
+    DecisionContent,
+    DecisionOutput,
+)
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
+
+
+class _OpenAIDecisionProbability(TypedDict):
+    value: str
+    probability: float
+
+
+class _OpenAIDecisionAnswer(TypedDict):
+    type: str
+    choice: NotRequired[str]
+    confidence: NotRequired[float]
+    probabilities: NotRequired[list[_OpenAIDecisionProbability]]
+
+
+class _OpenAIDecisionUsage(TypedDict, total=False):
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+class _OpenAIDecisionResponse(TypedDict):
+    """JSON body of POST /decisions; only the fields Kaapi reads."""
+
+    answers: list[_OpenAIDecisionAnswer]
+    model: NotRequired[str]
+    usage: NotRequired[_OpenAIDecisionUsage]
 
 
 class OpenAIProvider(BaseProvider):
@@ -63,6 +96,90 @@ class OpenAIProvider(BaseProvider):
 
         return items
 
+    def _execute_decision(
+        self,
+        completion_config: NativeCompletionConfig,
+        resolved_input: str | list[ImageContent] | list[PDFContent] | MultiModalInput,
+        include_provider_raw_response: bool = False,
+    ) -> tuple[LLMCallResponse | None, str | None]:
+        """Ask one Decision question; SDK errors bubble up to `execute`."""
+        params = completion_config.params
+        parts: list[ContentPart]
+        if isinstance(resolved_input, MultiModalInput):
+            parts = list(resolved_input.parts)
+        elif isinstance(resolved_input, list):
+            parts = list(resolved_input)
+        else:
+            text_part: ContentPart = TextContent(value=resolved_input)
+            parts = [text_part]
+        content = cast(list[dict[str, str]], self.format_parts(parts))
+        for item in content:
+            if item["type"] == "input_image":
+                item["detail"] = DECISION_IMAGE_DETAIL
+
+        # client.decisions arrives in openai 3.x; post() keeps the SDK's auth, retries and typed errors.
+        response = cast(
+            _OpenAIDecisionResponse,
+            self.client.post(
+                "/decisions",
+                cast_to=object,
+                body={
+                    "model": params["model"],
+                    "input": [{"role": "user", "content": content}],
+                    "questions": params["questions"],
+                },
+            ),
+        )
+        model = response.get("model") or params["model"]
+        answer = response["answers"][0]
+        choice = answer.get("choice")
+        if answer["type"] == "refusal" or choice is None:
+            error_message = (
+                "[OPENAI] The model refused to answer the Decision question. Review the "
+                "instructions and input; if the issue persists, contact Kaapi."
+            )
+            logger.warning(
+                f"[OpenAIProvider._execute_decision] {error_message} | "
+                f"provider={completion_config.provider}, model={model}"
+            )
+            return None, error_message
+
+        usage = response.get("usage") or {}
+        llm_response = LLMCallResponse(
+            response=LLMResponse(
+                provider_response_id=f"openai-decision-{uuid.uuid4().hex}",
+                model=model,
+                # Client-facing name (openai), not the internal native one.
+                provider=completion_config.provider.removesuffix(
+                    NATIVE_PROVIDER_SUFFIX
+                ),
+                output=DecisionOutput(
+                    content=DecisionContent(
+                        decision_type=params["decision_type"],
+                        choice=choice,
+                        confidence=answer.get("confidence"),
+                        probabilities={
+                            p["value"]: p["probability"]
+                            for p in answer.get("probabilities", [])
+                        },
+                    )
+                ),
+            ),
+            usage=Usage(
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                total_tokens=usage.get("total_tokens", 0),
+            ),
+        )
+        if include_provider_raw_response:
+            llm_response.provider_raw_response = cast(dict[str, object], response)
+
+        logger.info(
+            f"[OpenAIProvider._execute_decision] Decision answered | "
+            f"provider={completion_config.provider}, model={model}, choice={choice}"
+        )
+        return llm_response, None
+
     def execute(
         self,
         completion_config: NativeCompletionConfig,
@@ -74,6 +191,12 @@ class OpenAIProvider(BaseProvider):
         error_message: str | None = None
 
         try:
+            if completion_config.type == CompletionType.DECISION:
+                return self._execute_decision(
+                    completion_config=completion_config,
+                    resolved_input=resolved_input,
+                    include_provider_raw_response=include_provider_raw_response,
+                )
             params = {
                 **completion_config.params,
             }
