@@ -72,7 +72,7 @@ from app.models.llm.request import (
 )
 from app.core.cloud.storage import get_cloud_storage
 from app.core.storage_utils import upload_audio_bytes_to_s3
-from app.models.llm.constants import LlmAudioKindEnum, language_name
+from app.models.llm.constants import CompletionType, LlmAudioKindEnum, language_name
 from app.models.llm.response import (
     AudioOutput,
     LLMCallResponse,
@@ -86,7 +86,7 @@ from app.services.llm.mappers import (
     resolve_default_audio_provider,
     transform_kaapi_config_to_native,
 )
-from app.services.llm.providers.registry import get_llm_provider
+from app.services.llm.providers.registry import LLMProvider, get_llm_provider
 from app.utils import (
     APIResponse,
     download_audio_bytes,
@@ -596,13 +596,28 @@ def _apply_reply_language(
 ) -> ConfigBlob:
     """Tell a text step to reply in `reply_language`, or use it as an unset TTS language."""
     completion = config_blob.completion
+    line = f"Always reply in {language_name(reply_language)}, in its native script."
     if isinstance(completion, KaapiTextCompletionConfig):
-        instruction = (
-            f"Always reply in {language_name(reply_language)}, in its native script."
-        )
         existing = completion.params.instructions
-        instructions = f"{existing}\n\n{instruction}" if existing else instruction
+        instructions = f"{existing}\n\n{line}" if existing else line
         params = completion.params.model_copy(update={"instructions": instructions})
+    elif (
+        isinstance(completion, NativeCompletionConfig)
+        and completion.type == CompletionType.TEXT
+    ):
+        # Anthropic's Messages API takes the system prompt as `system`; the other native text APIs read `instructions`.
+        key = (
+            "system"
+            if completion.provider == LLMProvider.ANTHROPIC_NATIVE
+            else "instructions"
+        )
+        existing = completion.params.get(key)
+        if isinstance(existing, list):
+            # Anthropic also accepts `system` as a list of content blocks.
+            value = [*existing, {"type": "text", "text": line}]
+        else:
+            value = f"{existing}\n\n{line}" if existing else line
+        params = {**completion.params, key: value}
     elif (
         isinstance(completion, KaapiTTSCompletionConfig)
         and completion.params.language is None

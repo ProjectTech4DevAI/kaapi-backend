@@ -419,6 +419,12 @@ def kaapi_blob(type: str, provider: str, **params) -> ConfigBlob:
     )
 
 
+def native_blob(type: str, provider: str, **params) -> ConfigBlob:
+    return ConfigBlob(
+        completion=NativeCompletionConfig(provider=provider, type=type, params=params)
+    )
+
+
 class TestApplyReplyLanguage:
     def test_text_instruction_appended_after_blank_line(self):
         blob = kaapi_blob("text", "openai", model="gpt-4o", instructions="Be brief.")
@@ -466,3 +472,64 @@ class TestApplyReplyLanguage:
         _apply_reply_language(blob, "hi-IN", uuid4())
 
         assert blob.completion.params.instructions == "Be brief."
+
+    def test_native_text_instructions_appended(self):
+        blob = native_blob(
+            "text", "openai-native", model="gpt-4o", instructions="Be brief."
+        )
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result.completion.params["instructions"] == (
+            "Be brief.\n\nAlways reply in Hindi, in its native script."
+        )
+        assert result.completion.params["model"] == "gpt-4o"
+
+    def test_native_text_without_instructions_gets_only_the_reply_line(self):
+        blob = native_blob("text", "google-native", model="gemini-2.5-pro")
+
+        result = _apply_reply_language(blob, "ta-IN", uuid4())
+
+        assert result.completion.params["instructions"] == (
+            "Always reply in Tamil, in its native script."
+        )
+
+    def test_native_anthropic_system_string_appended(self):
+        blob = native_blob(
+            "text", "anthropic-native", model="claude-sonnet-5-5", system="Be brief."
+        )
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result.completion.params["system"] == (
+            "Be brief.\n\nAlways reply in Hindi, in its native script."
+        )
+        assert "instructions" not in result.completion.params
+
+    def test_native_anthropic_system_blocks_get_a_text_block(self):
+        blocks = [{"type": "text", "text": "Be brief."}]
+        blob = native_blob("text", "anthropic-native", system=blocks)
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result.completion.params["system"] == [
+            {"type": "text", "text": "Be brief."},
+            {"type": "text", "text": "Always reply in Hindi, in its native script."},
+        ]
+        assert blob.completion.params["system"] == [
+            {"type": "text", "text": "Be brief."}
+        ]
+
+    def test_native_text_input_blob_not_mutated(self):
+        blob = native_blob("text", "openai-native", instructions="Be brief.")
+
+        _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert blob.completion.params["instructions"] == "Be brief."
+
+    def test_native_tts_config_unchanged(self):
+        blob = native_blob("tts", "sarvamai-native", model="bulbul:v3")
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result == blob
