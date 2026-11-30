@@ -28,6 +28,7 @@ from app.models.llm.constants import (
     DEFAULT_ELEVENLABS_STT_MODEL,
     DEFAULT_ELEVENLABS_TTS_MODEL,
     CompletionType,
+    detected_language_tag,
 )
 from app.models.llm.response import AudioOutput
 from app.models.llm.request import AudioContent
@@ -163,7 +164,14 @@ class ElevenlabsAIProvider(BaseProvider):
                 conversation_id=None,
                 provider=provider_name,
                 model=model_id,
-                output=TextOutput(content=TextContent(value=elevenlabs_response.text)),
+                output=TextOutput(
+                    content=TextContent(
+                        value=elevenlabs_response.text,
+                        language_code=detected_language_tag(
+                            elevenlabs_response.language_code
+                        ),
+                    )
+                ),
             ),
             usage=Usage(
                 input_tokens=input_tokens_estimate,

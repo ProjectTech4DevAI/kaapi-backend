@@ -203,7 +203,7 @@ class GoogleAIProvider(BaseProvider):
         model = generation_params.get("model") or DEFAULT_STT_MODEL
         instructions = generation_params.get("instructions", "")
         input_language = generation_params.get("input_language") or "auto"
-        output_language = generation_params.get("output_language", "")
+        output_language = generation_params.get("output_language")
         thinking_level = generation_params.get("thinking_level") or "low"
 
         if input_language == "auto":
