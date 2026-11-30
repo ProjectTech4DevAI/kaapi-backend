@@ -226,6 +226,11 @@ def start_job(
             f"[start_job] Created job | job_id={job.id}, status={job.status}, project_id={project_id}"
         )
 
+        task_kwargs = (
+            {}
+            if resource_type == WebhookResourceTypeEnum.LLM_CALL
+            else {"resource_type": resource_type.value}
+        )
         try:
             task_id = start_llm_job(
                 project_id=project_id,
@@ -233,7 +238,7 @@ def start_job(
                 trace_id=trace_id,
                 request_data=request.model_dump(mode="json"),
                 organization_id=organization_id,
-                resource_type=resource_type.value,
+                **task_kwargs,
             )
         except Exception as e:
             span.record_exception(e)

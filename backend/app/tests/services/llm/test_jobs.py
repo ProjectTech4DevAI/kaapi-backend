@@ -29,6 +29,8 @@ from app.models.llm import (
     KaapiTextCompletionConfig,
     build_kaapi_completion_config,
 )
+from app.models.config.config import ConfigTag
+from app.models.llm.decision import DecisionContent, DecisionOutput
 from app.models.llm.request import ConfigBlob, LLMCallConfig, LLMChainRequest
 from app.models.llm.request import ChainBlock as ChainBlockModel
 from app.services.llm.jobs import (
@@ -42,7 +44,7 @@ from app.services.llm.jobs import (
     _post_to_proxy,
 )
 from app.tests.utils.utils import get_project
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import build_decision_config_blob, create_test_config
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
 
@@ -92,6 +94,41 @@ class TestStartJob:
             assert kwargs["organization_id"] == project.organization_id
             assert kwargs["job_id"] == str(job_id)
             assert "request_data" in kwargs
+
+    def test_start_job_llm_call_does_not_send_resource_type(
+        self, db: Session, llm_call_request: LLMCallRequest
+    ):
+        # Workers without the resource_type kwarg must still run /llm/call tasks.
+        project = get_project(db)
+
+        with patch("app.services.llm.jobs.start_llm_job") as mock_schedule:
+            mock_schedule.return_value = "fake-task-id"
+            start_job(db, llm_call_request, project.id, project.organization_id)
+
+        assert "resource_type" not in mock_schedule.call_args.kwargs
+
+    def test_start_job_decision_creates_decision_job(self, db: Session):
+        project = get_project(db)
+        request = LLMCallRequest(
+            query=QueryParams(input="Students in class."),
+            config=LLMCallConfig(blob=build_decision_config_blob()),
+        )
+
+        with patch("app.services.llm.jobs.start_llm_job") as mock_schedule:
+            mock_schedule.return_value = "fake-task-id"
+            job_id = start_job(
+                db,
+                request,
+                project.id,
+                project.organization_id,
+                job_type=JobType.DECISION,
+                resource_type=WebhookResourceTypeEnum.DECISION,
+                config_tag=ConfigTag.DECISION,
+            )
+
+        job = JobCrud(session=db).get(job_id=job_id, project_id=project.id)
+        assert job.job_type == JobType.DECISION
+        assert mock_schedule.call_args.kwargs["resource_type"] == "DECISION"
 
     def test_start_job_celery_scheduling_fails(
         self, db: Session, llm_call_request: LLMCallRequest
@@ -469,6 +506,57 @@ class TestExecuteJob:
         assert result["success"]
         db.refresh(job_for_execution)
         assert job_for_execution.status == JobStatus.SUCCESS
+
+    def test_decision_job_runs_through_the_decision_mapper(
+        self, db, job_env, job_for_execution
+    ):
+        env = job_env
+        decision_response = LLMCallResponse(
+            response=LLMResponse(
+                provider_response_id="openai-decision-1",
+                model="gpt-6-luna",
+                provider="openai",
+                output=DecisionOutput(
+                    content=DecisionContent(
+                        decision_type="classification",
+                        choice="watching video",
+                        confidence=0.9,
+                        probabilities={"watching video": 0.9, "uncertain": 0.1},
+                    )
+                ),
+            ),
+            usage=Usage(input_tokens=2038, output_tokens=0, total_tokens=2038),
+        )
+        env["provider"].execute.return_value = (decision_response, None)
+        request_data = {
+            "query": {"input": "Students in class."},
+            "config": {"blob": build_decision_config_blob().model_dump(mode="json")},
+            "callback_url": "https://example.com/callback",
+            "request_metadata": {"photo_id": "p-7"},
+        }
+        project = get_project(db)
+
+        result = execute_job(
+            request_data=request_data,
+            project_id=project.id,
+            organization_id=project.organization_id,
+            job_id=str(job_for_execution.id),
+            task_id="task-123",
+            task_instance=None,
+            resource_type=WebhookResourceTypeEnum.DECISION.value,
+        )
+
+        assert result["success"]
+        sent_config = env["provider"].execute.call_args.args[0]
+        assert sent_config.provider == "openai-native"
+        assert sent_config.params["questions"][0]["name"] == "decision"
+        callback = env["send_callback"].call_args.kwargs
+        assert callback["resource_type"] == WebhookResourceTypeEnum.DECISION
+        assert (
+            callback["data"]["data"]["response"]["output"]["content"]["choice"]
+            == "watching video"
+        )
+        assert callback["data"]["metadata"]["photo_id"] == "p-7"
 
     def test_success_without_callback(
         self, db, job_env, job_for_execution, request_data

@@ -6,7 +6,8 @@ from sqlmodel import Session
 from fastapi.testclient import TestClient
 
 from app.crud import JobCrud
-from app.models import Job, JobStatus, JobUpdate
+from app.models import Job, JobStatus, JobType, JobUpdate
+from app.models.config.config import ConfigTag
 from app.models.llm.response import LLMCallResponse
 from app.models.llm.request import (
     LLMCallConfig,
@@ -17,7 +18,9 @@ from app.models.llm.request import (
 )
 from app.models.llm import LLMCallRequest
 from app.tests.utils.auth import TestAuthContext
+from app.tests.utils.test_data import build_decision_config_blob, create_test_config
 from app.tests.utils.llm import (
+    create_decision_call_with_response,
     create_llm_job,
     create_llm_call_with_response,
     create_llm_call_with_audio_uri_response,
@@ -457,3 +460,227 @@ def test_get_llm_call_audio_uri_presigned_failure_returns_empty_value(
     audio = body["data"]["llm_response"]["response"]["output"]["content"]
     assert audio["format"] == "url"
     assert audio["value"] == ""
+
+
+PHOTO_INPUT = {
+    "type": "image",
+    "content": {
+        "format": "url",
+        "value": "https://example.com/media/classroom-photo.jpg",
+        "mime_type": "image/jpeg",
+    },
+}
+
+
+class TestDecisionCall:
+    @pytest.fixture
+    def decision_config(self, db: Session, user_api_key: TestAuthContext):
+        return create_test_config(
+            db,
+            project_id=user_api_key.project_id,
+            config_blob=build_decision_config_blob(),
+            tag=ConfigTag.DECISION,
+        )
+
+    @pytest.fixture
+    def default_config(self, db: Session, user_api_key: TestAuthContext):
+        return create_test_config(db, project_id=user_api_key.project_id)
+
+    @pytest.fixture
+    def mock_schedule(self):
+        with patch("app.services.llm.jobs.start_llm_job") as mock_start_llm_job:
+            mock_start_llm_job.return_value = "test-task-id"
+            yield mock_start_llm_job
+
+    def _post(self, client, headers, config: dict, query_input=PHOTO_INPUT, **extra):
+        return client.post(
+            "api/v1/decision/call",
+            json={"query": {"input": query_input}, "config": config, **extra},
+            headers=headers,
+        )
+
+    def test_stored_decision_config_creates_a_decision_job(
+        self,
+        client,
+        db,
+        user_api_key,
+        user_api_key_header,
+        decision_config,
+        mock_schedule,
+    ):
+        response = self._post(
+            client,
+            user_api_key_header,
+            {"id": str(decision_config.id), "version": 1},
+            callback_url="https://example.com/webhooks/decision",
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["status"] == "PENDING"
+        assert "decision is being generated" in data["message"]
+        job = JobCrud(db).get(job_id=data["job_id"], project_id=user_api_key.project_id)
+        assert job is not None and job.job_type == JobType.DECISION
+        assert mock_schedule.call_args.kwargs["resource_type"] == "DECISION"
+
+    def test_inline_decision_blob_is_accepted(
+        self, client, user_api_key_header, mock_schedule
+    ):
+        blob = build_decision_config_blob(
+            provider="google-aistudio",
+            model="gemini-decision-1",
+            decision_type="yes_no",
+        ).model_dump(mode="json")
+
+        response = self._post(client, user_api_key_header, {"blob": blob})
+
+        assert response.status_code == 200, response.text
+        mock_schedule.assert_called_once()
+
+    def test_default_config_is_rejected_before_a_job_is_created(
+        self, client, user_api_key_header, default_config, mock_schedule
+    ):
+        response = self._post(
+            client, user_api_key_header, {"id": str(default_config.id), "version": 1}
+        )
+
+        assert response.status_code == 422
+        assert "runs only 'DECISION' configs" in response.json()["error"]
+        mock_schedule.assert_not_called()
+
+    def test_text_blob_is_rejected(self, client, user_api_key_header, mock_schedule):
+        blob = {
+            "completion": {
+                "provider": "openai",
+                "type": "text",
+                "params": {"model": "gpt-4o"},
+            }
+        }
+
+        response = self._post(client, user_api_key_header, {"blob": blob})
+
+        assert response.status_code == 422
+        mock_schedule.assert_not_called()
+
+    def test_missing_config_is_404(self, client, user_api_key_header, mock_schedule):
+        response = self._post(
+            client, user_api_key_header, {"id": str(uuid4()), "version": 1}
+        )
+
+        assert response.status_code == 404
+        mock_schedule.assert_not_called()
+
+    def test_missing_version_is_404(
+        self, client, user_api_key_header, decision_config, mock_schedule
+    ):
+        response = self._post(
+            client, user_api_key_header, {"id": str(decision_config.id), "version": 99}
+        )
+
+        assert response.status_code == 404
+        mock_schedule.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"input": "Students in class.", "conversation": {"auto_create": True}},
+            {"input": {"type": "image", "content": [PHOTO_INPUT["content"]] * 5}},
+        ],
+        ids=["conversation", "five_images"],
+    )
+    def test_invalid_query_is_422(
+        self, client, user_api_key_header, decision_config, mock_schedule, query
+    ):
+        response = client.post(
+            "api/v1/decision/call",
+            json={
+                "query": query,
+                "config": {"id": str(decision_config.id), "version": 1},
+            },
+            headers=user_api_key_header,
+        )
+
+        assert response.status_code == 422
+        mock_schedule.assert_not_called()
+
+
+class TestLLMCallRejectsDecisionConfigs:
+    def test_decision_config_is_rejected(
+        self, client, db, user_api_key, user_api_key_header
+    ):
+        config = create_test_config(
+            db,
+            project_id=user_api_key.project_id,
+            config_blob=build_decision_config_blob(),
+            tag=ConfigTag.DECISION,
+        )
+
+        with patch("app.services.llm.jobs.start_llm_job") as mock_start_llm_job:
+            response = client.post(
+                "api/v1/llm/call",
+                json={
+                    "query": {"input": "hi"},
+                    "config": {"id": str(config.id), "version": 1},
+                },
+                headers=user_api_key_header,
+            )
+
+        assert response.status_code == 422
+        assert "runs only 'default' configs" in response.json()["error"]
+        mock_start_llm_job.assert_not_called()
+
+    def test_decision_blob_is_rejected(self, client, user_api_key_header):
+        blob = build_decision_config_blob().model_dump(mode="json")
+
+        with patch("app.services.llm.jobs.start_llm_job") as mock_start_llm_job:
+            response = client.post(
+                "api/v1/llm/call",
+                json={"query": {"input": "hi"}, "config": {"blob": blob}},
+                headers=user_api_key_header,
+            )
+
+        assert response.status_code == 422
+        mock_start_llm_job.assert_not_called()
+
+
+class TestGetDecisionCall:
+    @pytest.fixture
+    def decision_job(self, db: Session, user_api_key: TestAuthContext) -> Job:
+        job = create_decision_call_with_response(
+            db,
+            project_id=user_api_key.project_id,
+            organization_id=user_api_key.organization_id,
+        )
+        JobCrud(db).update(job.id, JobUpdate(status=JobStatus.SUCCESS))
+        return job
+
+    def test_returns_the_decision(self, client, user_api_key_header, decision_job):
+        response = client.get(
+            f"/api/v1/decision/call/{decision_job.id}", headers=user_api_key_header
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["status"] == "SUCCESS"
+        output = data["llm_response"]["response"]["output"]
+        assert output["type"] == "decision"
+        assert output["content"]["choice"] == "watching video"
+        assert output["content"]["probabilities"]["watching video"] == 0.94
+
+    def test_decision_job_is_not_visible_on_llm_call(
+        self, client, user_api_key_header, decision_job
+    ):
+        response = client.get(
+            f"/api/v1/llm/call/{decision_job.id}", headers=user_api_key_header
+        )
+
+        assert response.status_code == 404
+
+    def test_llm_job_is_not_visible_on_decision_call(
+        self, client, user_api_key_header, llm_job
+    ):
+        response = client.get(
+            f"/api/v1/decision/call/{llm_job.id}", headers=user_api_key_header
+        )
+
+        assert response.status_code == 404

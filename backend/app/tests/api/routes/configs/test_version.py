@@ -13,6 +13,7 @@ from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
 from app.tests.api.routes.configs.test_config import _ASSESSMENT, _PRE_FILTERS
 from app.tests.utils.test_data import (
+    build_decision_config_blob,
     create_test_config,
     create_test_project,
     create_test_version,
@@ -942,3 +943,105 @@ def test_create_assessment_version_needs_a_stage(
     assert response.status_code == expected_status, response.text
     if expected_status == 201:
         assert response.json()["data"]["config_blob"]["assessment"] is None
+
+
+class TestDecisionConfigVersions:
+    @pytest.fixture
+    def decision_config(self, db: Session, user_api_key: TestAuthContext):
+        return create_test_config(
+            db,
+            project_id=user_api_key.project_id,
+            config_blob=build_decision_config_blob(),
+            tag=ConfigTag.DECISION,
+        )
+
+    @pytest.fixture
+    def yes_no_config(self, db: Session, user_api_key: TestAuthContext):
+        return create_test_config(
+            db,
+            project_id=user_api_key.project_id,
+            config_blob=build_decision_config_blob(
+                provider="google-aistudio",
+                model="gemini-decision-1",
+                decision_type="yes_no",
+            ),
+            tag=ConfigTag.DECISION,
+        )
+
+    def _new_version(
+        self, client: TestClient, user_api_key: TestAuthContext, config_id, params: dict
+    ):
+        return client.post(
+            f"{settings.API_V1_STR}/configs/{config_id}/versions",
+            headers={"X-API-KEY": user_api_key.key},
+            json={
+                "config_blob": {"completion": {"params": params}},
+                "commit_message": "Edit choices",
+            },
+        )
+
+    def _choices(self, response) -> dict[str, str]:
+        assert response.status_code == 201, response.text
+        return response.json()["data"]["config_blob"]["completion"]["params"]["choices"]
+
+    def test_map_patch_adds_a_choice(self, client, user_api_key, decision_config):
+        response = self._new_version(
+            client,
+            user_api_key,
+            decision_config.id,
+            {"choices": {"group discussion": "Students talking in small groups."}},
+        )
+
+        assert set(self._choices(response)) == {
+            "watching video",
+            "students working",
+            "uncertain",
+            "group discussion",
+        }
+
+    def test_null_deletes_a_choice(self, client, user_api_key, decision_config):
+        response = self._new_version(
+            client, user_api_key, decision_config.id, {"choices": {"uncertain": None}}
+        )
+
+        assert set(self._choices(response)) == {"watching video", "students working"}
+
+    def test_list_replaces_all_choices(self, client, user_api_key, decision_config):
+        response = self._new_version(
+            client,
+            user_api_key,
+            decision_config.id,
+            {
+                "choices": [
+                    {"value": "indoor", "description": "Inside a classroom."},
+                    {"value": "outdoor", "description": "On the playground."},
+                ]
+            },
+        )
+
+        assert self._choices(response) == {
+            "indoor": "Inside a classroom.",
+            "outdoor": "On the playground.",
+        }
+
+    def test_decision_type_cannot_change(self, client, user_api_key, decision_config):
+        response = self._new_version(
+            client, user_api_key, decision_config.id, {"decision_type": "yes_no"}
+        )
+
+        assert response.status_code == 400
+        assert "decision_type" in response.json()["error"]
+
+    @pytest.mark.parametrize(
+        "choices",
+        [{"no": None}, {"maybe": "Unsure."}],
+        ids=["delete_no", "add_third_label"],
+    )
+    def test_yes_no_choices_must_stay_yes_and_no(
+        self, client, user_api_key, yes_no_config, choices: dict
+    ):
+        response = self._new_version(
+            client, user_api_key, yes_no_config.id, {"choices": choices}
+        )
+
+        assert response.status_code == 422
