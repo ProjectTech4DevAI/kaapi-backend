@@ -113,13 +113,15 @@ def _llm_params(step: LLMStepConfig | None, provider: str) -> TextLLMParams:
             instructions=DEFAULT_LLM_INSTRUCTIONS,
         )
     params = step.params or TextLLMParams()
-    if params.model is not None:
-        return params
-    # Blob validation rejects a model-less text config; AI Studio shares Google's default.
-    default_model = (
-        DEFAULT_TEXT_MODELS.get(provider) or DEFAULT_TEXT_MODELS[Provider.GOOGLE]
-    )
-    return params.model_copy(update={"model": default_model})
+    defaults: dict[str, str] = {}
+    if params.model is None:
+        # Blob validation rejects a model-less text config; AI Studio shares Google's default.
+        defaults["model"] = (
+            DEFAULT_TEXT_MODELS.get(provider) or DEFAULT_TEXT_MODELS[Provider.GOOGLE]
+        )
+    if params.instructions is None:
+        defaults["instructions"] = DEFAULT_LLM_INSTRUCTIONS
+    return params.model_copy(update=defaults) if defaults else params
 
 
 def _reply_language(

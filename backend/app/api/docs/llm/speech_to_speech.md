@@ -31,6 +31,8 @@ Runs a voice note through a 3-block chain as a background job: **STT → LLM →
 - **llm**: `openai`, model `gpt-6-luna`, `effort: "none"`, short concise-answer instructions, no knowledge base.
 - **tts**: Google, model `gemini-3.8-flash-tts`, voice `Kore`, `response_format: "ogg"` (WhatsApp-compatible opus).
 
+An inline llm step without `params.instructions` gets the same concise-answer instructions. Stored llm configs run as saved.
+
 ## Reply language
 
 Set `config.stt.params.output_language` (e.g. `hi-IN`) to choose the language of the spoken reply. Kaapi tells the LLM to reply in that language (in its native script) and uses it as the TTS language unless `tts.params.language` is set. This works for inline and stored steps. The STT step still runs as configured; whether STT itself translates the transcript varies by provider.

@@ -196,7 +196,9 @@ class TestInlineSteps:
         )
         _post(client, headers, _request(audio_input, config=config))
 
-        assert _completions(mock_start)[1].params.model == "gpt-5.4"
+        params = _completions(mock_start)[1].params
+        assert params.model == "gpt-5.4"
+        assert params.instructions == DEFAULT_LLM_INSTRUCTIONS
 
     def test_inline_step_without_params_or_provider(
         self, client, headers, audio_input, mock_start
@@ -210,7 +212,9 @@ class TestInlineSteps:
         assert stt.provider == "sarvamai"
         assert stt.params == STTLLMParams(model=DEFAULT_SARVAM_STT_MODEL)
         assert llm.provider == "openai"
-        assert llm.params == TextLLMParams(model=DEFAULT_TEXT_MODELS["openai"])
+        assert llm.params == TextLLMParams(
+            model=DEFAULT_TEXT_MODELS["openai"], instructions=DEFAULT_LLM_INSTRUCTIONS
+        )
 
     def test_stored_steps_pass_id_and_version_only(
         self, db, client, headers, audio_input, mock_start, user_api_key
