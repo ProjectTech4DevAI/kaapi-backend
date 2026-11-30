@@ -12,6 +12,7 @@ from app.models.llm.request import (
     TextInput,
     TextContent,
     AudioInput,
+    build_kaapi_completion_config,
 )
 from app.models.llm.response import (
     LLMCallResponse,
@@ -31,6 +32,7 @@ from app.services.llm.chain.chain import (
 from app.services.llm.chain.types import BlockResult
 from app.services.llm.jobs import (
     DETECTED_LANGUAGE_FALLBACK,
+    _apply_reply_language,
     _substitute_detected_language_marker,
 )
 
@@ -124,6 +126,19 @@ class TestResultToQuery:
 
 
 class TestChainBlock:
+    def test_execute_forwards_reply_language(self, context, text_response):
+        block = ChainBlock(
+            config=make_config(), index=0, context=context, reply_language="hi-IN"
+        )
+
+        with patch("app.services.llm.chain.chain.execute_llm_call") as mock_execute:
+            mock_execute.return_value = BlockResult(
+                response=text_response, usage=text_response.usage
+            )
+            block.execute(QueryParams(input="test input"))
+
+        assert mock_execute.call_args.kwargs["reply_language"] == "hi-IN"
+
     def test_execute_single_block(self, context, text_response):
         query = QueryParams(input="test input")
         config = make_config()
@@ -394,3 +409,60 @@ class TestDetectedLanguagePropagation:
         assert not result.success
         assert result.error == "STT provider unavailable"
         assert mock_execute.call_count == 1
+
+
+def kaapi_blob(type: str, provider: str, **params) -> ConfigBlob:
+    return ConfigBlob(
+        completion=build_kaapi_completion_config(
+            provider=provider, type=type, params=params
+        )
+    )
+
+
+class TestApplyReplyLanguage:
+    def test_text_instruction_appended_after_blank_line(self):
+        blob = kaapi_blob("text", "openai", model="gpt-4o", instructions="Be brief.")
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result.completion.params.instructions == (
+            "Be brief.\n\nAlways reply in Hindi, in its native script."
+        )
+
+    def test_text_without_instructions_gets_only_the_reply_line(self):
+        blob = kaapi_blob("text", "openai", model="gpt-4o")
+
+        result = _apply_reply_language(blob, "ta-IN", uuid4())
+
+        assert result.completion.params.instructions == (
+            "Always reply in Tamil, in its native script."
+        )
+
+    def test_unset_tts_language_filled(self):
+        blob = kaapi_blob("tts", "sarvamai", model="bulbul:v3")
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result.completion.params.language == "hi-IN"
+
+    def test_set_tts_language_kept(self):
+        blob = kaapi_blob("tts", "sarvamai", model="bulbul:v3", language="en-IN")
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result.completion.params.language == "en-IN"
+
+    def test_stt_config_unchanged(self):
+        blob = kaapi_blob("stt", "sarvamai", model="saaras:v3")
+
+        result = _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert result == blob
+
+    def test_input_blob_not_mutated(self):
+        # model_copy is shallow, so writing into nested params would leak into the input.
+        blob = kaapi_blob("text", "openai", model="gpt-4o", instructions="Be brief.")
+
+        _apply_reply_language(blob, "hi-IN", uuid4())
+
+        assert blob.completion.params.instructions == "Be brief."

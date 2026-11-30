@@ -179,6 +179,15 @@ def normalize_bcp47_language(value: str) -> str:
     return value
 
 
+def language_name(code: str) -> str:
+    """English name for a Kaapi BCP-47 tag (e.g. 'hi-IN' -> 'Hindi'); unknown tags are returned as-is."""
+    for alias, tag in LANGUAGE_ALIAS_TO_BCP47.items():
+        # Aliases longer than 3 chars are the English names; the rest are ISO codes.
+        if tag == code and len(alias) > 3:
+            return alias.title()
+    return code
+
+
 DEFAULT_STT_MODEL = "gemini-3.8-flash"
 DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
 DEFAULT_TTS_VOICE = "Kore"
