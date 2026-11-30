@@ -1,4 +1,5 @@
 import logging
+import time
 
 from celery import Celery
 from celery.signals import (
@@ -148,9 +149,16 @@ def initialize_worker_process(**_) -> None:
     - Set up OpenTelemetry so Celery tasks emit spans bridged into Sentry.
     - Pre-import LLM modules so first-call latency doesn't pay a cold-import cost.
     """
+    started_at = time.perf_counter()
     _initialize_worker_observability()
 
     import app.services.llm.jobs  # noqa: F401
+
+    duration_s = time.perf_counter() - started_at
+    logger.info(
+        f"[initialize_worker_process] Child init done | duration_s: {duration_s:.2f} "
+        f"| proc_alive_timeout_s: {settings.CELERY_WORKER_PROC_ALIVE_TIMEOUT}"
+    )
 
 
 @worker_init.connect
@@ -202,6 +210,7 @@ celery_app.conf.update(
     worker_concurrency=settings.COMPUTED_CELERY_WORKER_CONCURRENCY,
     worker_max_tasks_per_child=settings.CELERY_WORKER_MAX_TASKS_PER_CHILD,
     worker_max_memory_per_child=settings.CELERY_WORKER_MAX_MEMORY_PER_CHILD,
+    worker_proc_alive_timeout=settings.CELERY_WORKER_PROC_ALIVE_TIMEOUT,
     # Security
     worker_hijack_root_logger=False,
     worker_log_color=False,
