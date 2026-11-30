@@ -84,14 +84,14 @@ def test_list_models_invalid_limit(
 
 def test_get_model(client: TestClient, superuser_token_headers: dict[str, str]) -> None:
     response = client.get(
-        f"{settings.API_V1_STR}/models/openai/gpt-4o",
+        f"{settings.API_V1_STR}/models/openai/gpt-6-luna",
         headers=superuser_token_headers,
     )
 
     assert response.status_code == 200
     model = response.json()["data"]
     assert model["provider"] == "openai"
-    assert model["model_name"] == "gpt-4o"
+    assert model["model_name"] == "gpt-6-luna"
 
 
 def test_get_model_not_found(
