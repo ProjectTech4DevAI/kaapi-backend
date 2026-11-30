@@ -22,6 +22,7 @@ from app.models.llm.constants import (
     DEFAULT_SARVAM_STT_MODEL,
     DEFAULT_SARVAM_TTS_MODEL,
     CompletionType,
+    detected_language_tag,
 )
 from app.models.llm.response import AudioOutput
 from app.models.llm.request import AudioContent
@@ -142,7 +143,12 @@ class SarvamAIProvider(BaseProvider):
                 provider=provider_name,
                 model=model,
                 output=TextOutput(
-                    content=TextContent(value=sarvam_response.transcript)
+                    content=TextContent(
+                        value=sarvam_response.transcript,
+                        language_code=detected_language_tag(
+                            sarvam_response.language_code
+                        ),
+                    )
                 ),
             ),
             usage=Usage(

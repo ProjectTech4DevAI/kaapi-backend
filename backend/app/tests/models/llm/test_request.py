@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.models.llm.constants import (
+    detected_language_tag,
     DEFAULT_ELEVENLABS_STT_MODEL,
     DEFAULT_ELEVENLABS_TTS_MODEL,
     DEFAULT_SARVAM_STT_MODEL,
@@ -222,6 +223,27 @@ class TestGuardrailEntryParsing:
         assert ref.is_enabled is False
         assert isinstance(inline, InlineValidator)
         assert inline.is_enabled is False
+
+
+class TestDetectedLanguageTag:
+    @pytest.mark.parametrize(
+        ("code", "expected"),
+        [
+            ("hi-IN", "hi-IN"),
+            ("hin", "hi-IN"),
+            ("eng", "en-IN"),
+            ("ory", "od-IN"),
+            ("ta", "ta-IN"),
+            ("fra", None),
+            ("unknown", None),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_maps_supported_codes_and_drops_the_rest(
+        self, code: str | None, expected: str | None
+    ) -> None:
+        assert detected_language_tag(code) == expected
 
 
 class TestLanguageName:

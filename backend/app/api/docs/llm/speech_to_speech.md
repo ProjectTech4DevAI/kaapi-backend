@@ -39,7 +39,7 @@ Set `config.stt.params.output_language` (e.g. `hi-IN`) to choose the language of
 
 ## TTS language
 
-When `tts.params.language` is not set, TTS uses, in order: the stt step's `output_language`; then the stt step's `input_language` if it is a concrete code (e.g. `hi-IN`) on an inline stt step; otherwise the language STT detected. Providers currently don't return a detected language, so with STT on `auto` Sarvam and ElevenLabs TTS get `en-IN`, while Google TTS (the default) gets no language and works it out from the answer text. Set `tts.params.language` to pin it.
+When `tts.params.language` is not set, TTS uses, in order: the stt step's `output_language`; then the stt step's `input_language` if it is a concrete code (e.g. `hi-IN`) on an inline stt step; otherwise the language STT detected. Sarvam and ElevenLabs STT report the language they heard (also returned as `language_code` in the STT callback); Google STT doesn't. Only Sarvam TTS uses the detected language, and falls back to `en-IN` when STT reported none. Google TTS (the default) and ElevenLabs TTS get no language and work it out from the answer text. Set `tts.params.language` to pin it.
 
 ## Callbacks
 
