@@ -64,6 +64,43 @@ LLM_CALL_EXAMPLES: Examples = {
             "callback_url": "https://example.com/webhooks/llm-call",
         },
     ),
+    "image_question": (
+        "Ask a question about a photo (text and image input)",
+        {
+            "query": {
+                "input": [
+                    {
+                        "type": "text",
+                        "content": {
+                            "format": "text",
+                            "value": "How many students are in this photo?",
+                        },
+                    },
+                    {
+                        "type": "image",
+                        "content": {
+                            "format": "url",
+                            "value": "https://example.com/media/classroom-photo.jpg",
+                            "mime_type": "image/jpeg",
+                        },
+                    },
+                ]
+            },
+            "config": {
+                "blob": {
+                    "completion": {
+                        "provider": "openai",
+                        "type": "text",
+                        "params": {
+                            "model": "gpt-4o-mini",
+                            "instructions": "Answer in one short sentence.",
+                        },
+                    }
+                }
+            },
+            "callback_url": "https://example.com/webhooks/llm-call",
+        },
+    ),
 }
 
 LLM_CHAIN_EXAMPLES: Examples = {
@@ -102,6 +139,52 @@ LLM_CHAIN_EXAMPLES: Examples = {
             ],
             "callback_url": "https://example.com/webhooks/llm-chain",
             "request_metadata": {"request_id": "chain-20261116-0001"},
+        },
+    ),
+    "describe_photo_then_caption": (
+        "Describe a photo, then turn the description into a Hindi caption",
+        {
+            "query": {
+                "input": {
+                    "type": "image",
+                    "content": {
+                        "format": "url",
+                        "value": "https://example.com/media/classroom-photo.jpg",
+                        "mime_type": "image/jpeg",
+                    },
+                }
+            },
+            "blocks": [
+                {
+                    "config": {
+                        "blob": {
+                            "completion": {
+                                "provider": "openai",
+                                "type": "text",
+                                "params": {
+                                    "model": "gpt-4o-mini",
+                                    "instructions": "Describe the classroom activity in this photo in two sentences.",
+                                },
+                            }
+                        }
+                    }
+                },
+                {
+                    "config": {
+                        "blob": {
+                            "completion": {
+                                "provider": "openai",
+                                "type": "text",
+                                "params": {
+                                    "model": "gpt-4o-mini",
+                                    "instructions": "Rewrite the text as a one-line Hindi caption.",
+                                },
+                            }
+                        }
+                    }
+                },
+            ],
+            "callback_url": "https://example.com/webhooks/llm-chain",
         },
     ),
 }
