@@ -187,6 +187,35 @@ LLM_CHAIN_EXAMPLES: Examples = {
             "callback_url": "https://example.com/webhooks/llm-chain",
         },
     ),
+    "reply_in_hindi_then_speak": (
+        "Answer in Hindi with a stored config, then speak it",
+        {
+            "query": {"input": "What should I feed my baby at six months?"},
+            "blocks": [
+                {
+                    "config": {
+                        "id": "3f2b8c1e-7d4a-4b6e-9c2f-1a5d8e7b9c40",
+                        "version": 1,
+                    },
+                    "intermediate_callback": True,
+                    "reply_language": "hi-IN",
+                },
+                {
+                    "config": {
+                        "blob": {
+                            "completion": {
+                                "provider": "sarvamai",
+                                "type": "tts",
+                                "params": {"model": "bulbul:v3", "voice": "shubh"},
+                            }
+                        }
+                    },
+                    "reply_language": "hi-IN",
+                },
+            ],
+            "callback_url": "https://example.com/webhooks/llm-chain",
+        },
+    ),
 }
 
 SPEECH_TO_SPEECH_EXAMPLES: Examples = {
@@ -246,6 +275,43 @@ SPEECH_TO_SPEECH_EXAMPLES: Examples = {
                     "conversation": {"id": "conv_6b0512565bdc8195"},
                 },
                 "tts": {"id": "9e2f5a3b-4c6d-4e7f-8a91-2b3c4d5e6f70", "version": 1},
+            },
+            "callback_url": "https://example.com/webhooks/sts",
+        },
+    ),
+    "reply_in_hindi": (
+        "Reply in Hindi whatever language the voice note is in",
+        {
+            "query": {
+                "input": {
+                    "type": "audio",
+                    "content": {
+                        "format": "url",
+                        "value": "https://example.com/media/voice-note.ogg",
+                        "mime_type": "audio/ogg",
+                    },
+                }
+            },
+            "config": {
+                "stt": {
+                    "provider": "sarvamai",
+                    "params": {
+                        "model": "saaras:v3",
+                        "input_language": "auto",
+                        "output_language": "hi-IN",
+                    },
+                },
+                "llm": {
+                    "provider": "openai",
+                    "params": {
+                        "model": "gpt-4o-mini",
+                        "instructions": "Answer briefly and helpfully.",
+                    },
+                },
+                "tts": {
+                    "provider": "sarvamai",
+                    "params": {"model": "bulbul:v3", "voice": "shubh"},
+                },
             },
             "callback_url": "https://example.com/webhooks/sts",
         },

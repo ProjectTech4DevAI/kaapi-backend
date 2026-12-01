@@ -10,6 +10,7 @@ from pydantic import (
     HttpUrl,
     Tag,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -1070,6 +1071,23 @@ class ChainBlock(SQLModel):
             "block continues a conversation."
         ),
     )
+
+    reply_language: str | None = Field(
+        default=None,
+        description=(
+            "Language the reply should be in (BCP-47, e.g. hi-IN). On a text block, "
+            "an instruction to reply in this language is appended; on a TTS block, "
+            "it is used as `language` when none is set. Ignored on other blocks."
+        ),
+    )
+
+    @field_validator("reply_language")
+    @classmethod
+    def _normalize_reply_language(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = normalize_bcp47_language(value)
+        return None if normalized in ("auto", "unknown") else normalized
 
 
 class LLMChainRequest(SQLModel):

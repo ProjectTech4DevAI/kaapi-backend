@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Literal, Union
+from typing import Literal, Union, get_args
 
 from sqlalchemy import text
 
@@ -106,47 +106,73 @@ SUPPORTED_STS_LANGUAGE_CODES = Literal[
     "doi-IN",
 ]
 
-# Aliases accepted for STT/TTS/STS language fields — bare ISO 639 codes and
-# English language names, all lowercase — mapped to the canonical BCP-47 tag.
+# Languages an STT provider may report as detected: the STS codes minus the
+# "no language" sentinels.
+_DETECTABLE_LANGUAGES = frozenset(get_args(SUPPORTED_STS_LANGUAGE_CODES)) - {
+    "auto",
+    "unknown",
+}
+
+# Aliases accepted for STT/TTS/STS language fields — bare ISO 639-1/639-3 codes
+# and English language names, all lowercase — mapped to the canonical BCP-47 tag.
+# ISO 639-3 codes are needed because ElevenLabs STT reports the detected language that way.
 LANGUAGE_ALIAS_TO_BCP47: dict[str, str] = {
     "en": "en-IN",
     "english": "en-IN",
+    "eng": "en-IN",
     "hi": "hi-IN",
     "hindi": "hi-IN",
+    "hin": "hi-IN",
     "bn": "bn-IN",
     "bengali": "bn-IN",
+    "ben": "bn-IN",
     "kn": "kn-IN",
     "kannada": "kn-IN",
+    "kan": "kn-IN",
     "ml": "ml-IN",
     "malayalam": "ml-IN",
+    "mal": "ml-IN",
     "mr": "mr-IN",
     "marathi": "mr-IN",
+    "mar": "mr-IN",
     "od": "od-IN",
     "or": "od-IN",
     "odia": "od-IN",
     "oriya": "od-IN",
+    "ori": "od-IN",
+    "ory": "od-IN",
     "pa": "pa-IN",
     "punjabi": "pa-IN",
+    "pan": "pa-IN",
     "ta": "ta-IN",
     "tamil": "ta-IN",
+    "tam": "ta-IN",
     "te": "te-IN",
     "telugu": "te-IN",
+    "tel": "te-IN",
     "gu": "gu-IN",
     "gujarati": "gu-IN",
+    "guj": "gu-IN",
     "as": "as-IN",
     "assamese": "as-IN",
+    "asm": "as-IN",
     "ur": "ur-IN",
     "urdu": "ur-IN",
+    "urd": "ur-IN",
     "ne": "ne-IN",
     "nepali": "ne-IN",
+    "nep": "ne-IN",
     "kok": "kok-IN",
     "konkani": "kok-IN",
     "ks": "ks-IN",
     "kashmiri": "ks-IN",
+    "kas": "ks-IN",
     "sd": "sd-IN",
     "sindhi": "sd-IN",
+    "snd": "sd-IN",
     "sa": "sa-IN",
     "sanskrit": "sa-IN",
+    "san": "sa-IN",
     "sat": "sat-IN",
     "santali": "sat-IN",
     "mni": "mni-IN",
@@ -178,6 +204,27 @@ def normalize_bcp47_language(value: str) -> str:
     if len(parts) == 2:
         return f"{parts[0]}-{parts[1].upper()}"
     return value
+
+
+def detected_language_tag(code: str | None) -> str | None:
+    """Kaapi BCP-47 tag for an STT provider's detected language ('hin' / 'hi-IN' -> 'hi-IN').
+
+    None when nothing was detected or the language isn't one Kaapi supports, so
+    TTS keeps its en-IN fallback instead of getting a code it can't voice.
+    """
+    if not code:
+        return None
+    tag = normalize_bcp47_language(code)
+    return tag if tag in _DETECTABLE_LANGUAGES else None
+
+
+def language_name(code: str) -> str:
+    """English name for a Kaapi BCP-47 tag (e.g. 'hi-IN' -> 'Hindi'); unknown tags are returned as-is."""
+    for alias, tag in LANGUAGE_ALIAS_TO_BCP47.items():
+        # Aliases longer than 3 chars are the English names; the rest are ISO codes.
+        if tag == code and len(alias) > 3:
+            return alias.title()
+    return code
 
 
 DEFAULT_STT_MODEL = "gemini-3.8-flash"

@@ -31,13 +31,15 @@ Runs a voice note through a 3-block chain as a background job: **STT → LLM →
 - **llm**: `openai`, model `gpt-6-luna`, `effort: "none"`, short concise-answer instructions, no knowledge base.
 - **tts**: Google, model `gemini-3.8-flash-tts`, voice `Kore`, `response_format: "ogg"` (WhatsApp-compatible opus).
 
+An inline llm step without `params.instructions` gets the same concise-answer instructions. Stored llm configs run as saved.
+
+## Reply language
+
+Set `config.stt.params.output_language` (e.g. `hi-IN`) to choose the language of the spoken reply. Kaapi tells the LLM to reply in that language (in its native script) and uses it as the TTS language unless `tts.params.language` is set. This works for inline and stored steps. The STT step still runs as configured; whether STT itself translates the transcript varies by provider.
+
 ## TTS language
 
-When the tts step is inline or omitted and `params.language` is not set:
-- if the stt step's `input_language` is a concrete code (e.g. `hi-IN`), TTS speaks that language;
-- otherwise (`auto`/`unknown`, or a stored stt config), Sarvam and ElevenLabs TTS use the language STT detected, falling back to `en-IN`. Google TTS (the default) gets no language and detects it from the answer text; set `tts.params.language` to pin it.
-
-A stored tts config is used untouched.
+When `tts.params.language` is not set, TTS uses, in order: the stt step's `output_language`; then the stt step's `input_language` if it is a concrete code (e.g. `hi-IN`) on an inline stt step; otherwise the language STT detected. Sarvam and ElevenLabs STT report the language they heard (also returned as `language_code` in the STT callback); Google STT doesn't. Only Sarvam TTS uses the detected language, and falls back to `en-IN` when STT reported none. Google TTS (the default) and ElevenLabs TTS get no language and work it out from the answer text. Set `tts.params.language` to pin it.
 
 ## Callbacks
 
