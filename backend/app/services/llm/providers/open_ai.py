@@ -7,6 +7,8 @@ from openai import OpenAI
 from openai.types.responses.response import Response
 
 from app.models.llm import (
+    DecisionCallResponse,
+    DecisionLLMResponse,
     NativeCompletionConfig,
     LLMCallResponse,
     QueryParams,
@@ -145,8 +147,8 @@ class OpenAIProvider(BaseProvider):
             return None, error_message
 
         usage = response.get("usage") or {}
-        llm_response = LLMCallResponse(
-            response=LLMResponse(
+        llm_response = DecisionCallResponse(
+            response=DecisionLLMResponse(
                 provider_response_id=f"openai-decision-{uuid.uuid4().hex}",
                 model=model,
                 # Client-facing name (openai), not the internal native one.

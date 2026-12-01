@@ -335,7 +335,7 @@ DECISION_CLASSIFICATION_CHOICES = {
     "students working": "Students are doing a task themselves.",
     "uncertain": "Cannot tell from the photo.",
 }
-DECISION_YES_NO_CHOICES = {
+DECISION_NOUL_CHOICES = {
     "yes": "At least one student is clearly visible.",
     "no": "No students are visible.",
 }
@@ -347,11 +347,11 @@ def build_decision_config_blob(
     decision_type: str = "classification",
     choices: dict[str, str] | None = None,
 ) -> ConfigBlob:
-    """Kaapi Decision config blob; yes_no gets the yes/no choices by default."""
+    """Kaapi Decision config blob; noul gets two choices by default."""
     if choices is None:
         choices = (
-            DECISION_YES_NO_CHOICES
-            if decision_type == "yes_no"
+            DECISION_NOUL_CHOICES
+            if decision_type == "noul"
             else DECISION_CLASSIFICATION_CHOICES
         )
     return ConfigBlob(

@@ -38,9 +38,7 @@ class AudioOutput(SQLModel):
 
 
 # Type alias for LLM output (discriminated union)
-LLMOutput = Annotated[
-    TextOutput | AudioOutput | DecisionOutput, Field(discriminator="type")
-]
+LLMOutput = Annotated[TextOutput | AudioOutput, Field(discriminator="type")]
 
 
 class LLMResponse(SQLModel):
@@ -134,3 +132,27 @@ class LLMJobPublic(SQLModel):
     status: str
     llm_response: LLMCallResponse | None = None
     error_message: str | None = None
+
+
+class DecisionLLMResponse(LLMResponse):
+    """LLMResponse of a Decision call; only the output type differs."""
+
+    output: (  # pyright: ignore[reportIncompatibleVariableOverride]
+        DecisionOutput | None
+    ) = Field(
+        ..., description="The chosen label with its confidence and probabilities."
+    )
+
+
+class DecisionCallResponse(LLMCallResponse):
+    response: (  # pyright: ignore[reportIncompatibleVariableOverride]
+        DecisionLLMResponse
+    ) = Field(..., description="Normalized decision response.")
+
+
+class DecisionJobPublic(LLMJobPublic):
+    """Poll response of GET /decision/call/{job_id}."""
+
+    llm_response: (  # pyright: ignore[reportIncompatibleVariableOverride]
+        DecisionCallResponse | None
+    ) = None

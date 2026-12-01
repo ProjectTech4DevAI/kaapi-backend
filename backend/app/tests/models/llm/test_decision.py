@@ -5,7 +5,7 @@ from app.models.llm.decision import DecisionLLMParams
 from app.models.llm.request import ConfigBlob, DecisionQueryParams, ImageInput
 from app.tests.utils.test_data import (
     DECISION_CLASSIFICATION_CHOICES,
-    DECISION_YES_NO_CHOICES,
+    DECISION_NOUL_CHOICES,
 )
 
 PHOTO_URL = "https://example.com/media/classroom-photo.jpg"
@@ -67,27 +67,33 @@ class TestDecisionLLMParams:
                 )
             )
 
-    def test_yes_no_accepts_exactly_yes_and_no(self) -> None:
+    @pytest.mark.parametrize(
+        "choices",
+        [
+            dict(DECISION_NOUL_CHOICES),
+            {"cat": "A cat is in the photo.", "dog": "A dog is in the photo."},
+        ],
+        ids=["yes_no_labels", "any_two_labels"],
+    )
+    def test_noul_accepts_any_two_labels(self, choices: dict[str, str]) -> None:
         params = DecisionLLMParams.model_validate(
-            _params(decision_type="yes_no", choices=dict(DECISION_YES_NO_CHOICES))
+            _params(decision_type="noul", choices=choices)
         )
 
-        assert set(params.choices) == {"yes", "no"}
+        assert params.choices == choices
 
     @pytest.mark.parametrize(
         "choices",
         [
-            {"yes": "Visible."},
-            {"yes": "Visible.", "no": "Not visible.", "maybe": "Unsure."},
-            {"Yes": "Visible.", "No": "Not visible."},
+            {"cat": "A cat."},
+            {"cat": "A cat.", "dog": "A dog.", "bird": "A bird."},
         ],
+        ids=["one_label", "three_labels"],
     )
-    def test_yes_no_with_other_labels_is_rejected(
-        self, choices: dict[str, str]
-    ) -> None:
-        with pytest.raises(ValidationError, match="exactly the choices 'yes' and 'no'"):
+    def test_noul_needs_exactly_two_choices(self, choices: dict[str, str]) -> None:
+        with pytest.raises(ValidationError, match="exactly 2 choices"):
             DecisionLLMParams.model_validate(
-                _params(decision_type="yes_no", choices=choices)
+                _params(decision_type="noul", choices=choices)
             )
 
     @pytest.mark.parametrize("count", [1, 21])

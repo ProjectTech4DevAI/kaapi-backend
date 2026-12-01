@@ -45,4 +45,7 @@ from app.models.llm.response import (
     IntermediateChainResponse,
     LLMJobImmediatePublic,
     LLMJobPublic,
+    DecisionLLMResponse,
+    DecisionCallResponse,
+    DecisionJobPublic,
 )

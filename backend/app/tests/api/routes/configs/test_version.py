@@ -956,14 +956,14 @@ class TestDecisionConfigVersions:
         )
 
     @pytest.fixture
-    def yes_no_config(self, db: Session, user_api_key: TestAuthContext):
+    def noul_config(self, db: Session, user_api_key: TestAuthContext):
         return create_test_config(
             db,
             project_id=user_api_key.project_id,
             config_blob=build_decision_config_blob(
                 provider="google-aistudio",
                 model="gemini-decision-1",
-                decision_type="yes_no",
+                decision_type="noul",
             ),
             tag=ConfigTag.DECISION,
         )
@@ -1026,7 +1026,7 @@ class TestDecisionConfigVersions:
 
     def test_decision_type_cannot_change(self, client, user_api_key, decision_config):
         response = self._new_version(
-            client, user_api_key, decision_config.id, {"decision_type": "yes_no"}
+            client, user_api_key, decision_config.id, {"decision_type": "noul"}
         )
 
         assert response.status_code == 400
@@ -1035,13 +1035,13 @@ class TestDecisionConfigVersions:
     @pytest.mark.parametrize(
         "choices",
         [{"no": None}, {"maybe": "Unsure."}],
-        ids=["delete_no", "add_third_label"],
+        ids=["delete_one_label", "add_third_label"],
     )
-    def test_yes_no_choices_must_stay_yes_and_no(
-        self, client, user_api_key, yes_no_config, choices: dict
+    def test_noul_needs_exactly_two_choices(
+        self, client, user_api_key, noul_config, choices: dict
     ):
         response = self._new_version(
-            client, user_api_key, yes_no_config.id, {"choices": choices}
+            client, user_api_key, noul_config.id, {"choices": choices}
         )
 
         assert response.status_code == 422

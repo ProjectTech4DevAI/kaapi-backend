@@ -15,6 +15,8 @@ from app.crud.config import ConfigVersionCrud
 from app.utils import APIResponse
 from app.models import ConfigVersion, JobStatus, JobType, WebhookResourceTypeEnum
 from app.models.llm import (
+    DecisionCallResponse,
+    DecisionLLMResponse,
     LLMCallRequest,
     NativeCompletionConfig,
     QueryParams,
@@ -511,8 +513,8 @@ class TestExecuteJob:
         self, db, job_env, job_for_execution
     ):
         env = job_env
-        decision_response = LLMCallResponse(
-            response=LLMResponse(
+        decision_response = DecisionCallResponse(
+            response=DecisionLLMResponse(
                 provider_response_id="openai-decision-1",
                 model="gpt-6-luna",
                 provider="openai",

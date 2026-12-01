@@ -529,7 +529,7 @@ class TestDecisionCall:
         blob = build_decision_config_blob(
             provider="google-aistudio",
             model="gemini-decision-1",
-            decision_type="yes_no",
+            decision_type="noul",
         ).model_dump(mode="json")
 
         response = self._post(client, user_api_key_header, {"blob": blob})

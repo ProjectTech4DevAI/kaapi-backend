@@ -275,8 +275,8 @@ DECISION_CALL_EXAMPLES: Examples = {
             "request_metadata": {"photo_id": "school-42-photo-7"},
         },
     ),
-    "inline_yes_no_base64": (
-        "Yes/no question on a base64 photo with an inline config blob",
+    "inline_noul_base64": (
+        "Two-label (noul) question on a base64 photo with an inline config blob",
         {
             "query": {
                 "input": {
@@ -295,11 +295,11 @@ DECISION_CALL_EXAMPLES: Examples = {
                         "type": "decision",
                         "params": {
                             "model": "gemini-decision-1",
-                            "decision_type": "yes_no",
-                            "instructions": "Are students visible in this photo?",
+                            "decision_type": "noul",
+                            "instructions": "Is this class held indoors or outdoors?",
                             "choices": {
-                                "yes": "At least one student is clearly visible.",
-                                "no": "No students are visible.",
+                                "indoor": "The class is inside a room or building.",
+                                "outdoor": "The class is in an open space outside.",
                             },
                         },
                     }
@@ -425,7 +425,7 @@ GET_DECISION_CALL_RESPONSES = {
             },
             metadata={"photo_id": "school-42-photo-7"},
         ),
-        ref("APIResponse_LLMJobPublic_"),
+        ref("APIResponse_DecisionJobPublic_"),
     ),
     404: _JOB_NOT_FOUND,
 }

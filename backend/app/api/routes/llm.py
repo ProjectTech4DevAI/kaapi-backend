@@ -8,13 +8,8 @@ from pydantic import TypeAdapter
 from sqlmodel import Session
 
 from app.api.deps import AuthContextDep, SessionDep
-from app.api.docs.llm.examples import (
-    DECISION_CALL_EXAMPLES,
-    DECISION_CALL_RESPONSES,
-    GET_DECISION_CALL_RESPONSES,
-    LLM_CALL_EXAMPLES,
-)
-from app.api.openapi_docs import doc, request_examples
+from app.api.docs.llm.examples import LLM_CALL_EXAMPLES
+from app.api.openapi_docs import request_examples
 from app.api.permissions import Permission, require_permission
 from app.core.cloud.storage import get_cloud_storage
 from app.core.telemetry import log_context
@@ -28,11 +23,8 @@ from app.models import (
     LLMJobPublic,
     JobStatus,
 )
-from app.models.config.config import ConfigTag
 from app.models.job import JobType
-from app.models.llm.request import DecisionCallRequest
 from app.models.llm.response import LLMOutput, LLMResponse, Usage
-from app.models.webhook_log import WebhookResourceTypeEnum
 from app.services.llm.jobs import start_job
 from app.utils import APIResponse, validate_callback_url, load_description
 
@@ -183,17 +175,7 @@ def get_llm_call_status(
     Poll for LLM call job status and results.
     Returns job information with nested LLM response when complete.
     """
-    return _job_status_response(_current_user, session, job_id, decision=False)
 
-
-def _job_status_response(
-    _current_user: AuthContextDep,
-    session: Session,
-    job_id: UUID,
-    *,
-    decision: bool,
-) -> APIResponse[LLMJobPublic]:
-    """Shared poll body; each endpoint sees only its own jobs (DECISION vs the rest)."""
     project_id = _current_user.project_.id
 
     with log_context(
@@ -207,7 +189,7 @@ def _job_status_response(
         job_crud = JobCrud(session=session)
         job = job_crud.get(job_id=job_id, project_id=project_id)
 
-        if not job or (job.job_type == JobType.DECISION) != decision:
+        if not job or job.job_type == JobType.DECISION:
             raise HTTPException(status_code=404, detail="Job not found")
 
         llm_call_response = None
@@ -262,77 +244,3 @@ def _job_status_response(
         )
 
         return APIResponse.success_response(data=job_response, metadata=call_metadata)
-
-
-@router.post(
-    "/decision/call",
-    description=load_description("llm/decision_call.md"),
-    response_model=APIResponse[LLMJobImmediatePublic],
-    callbacks=llm_callback_router.routes,
-    dependencies=[Depends(require_permission(Permission.REQUIRE_PROJECT))],
-    openapi_extra=request_examples(DECISION_CALL_EXAMPLES),
-    **doc(responses=DECISION_CALL_RESPONSES),
-)
-def decision_call(
-    _current_user: AuthContextDep, session: SessionDep, request: DecisionCallRequest
-) -> APIResponse[LLMJobImmediatePublic]:
-    """Start a Decision call as a background job; runs only DECISION-tagged configs."""
-    project_id = _current_user.project_.id
-    organization_id = _current_user.organization_.id
-
-    with log_context(
-        tag="decision-call",
-        system="llm-call",
-        lifecycle="api.decision.call",
-        project_id=project_id,
-        organization_id=organization_id,
-        callback_enabled=request.callback_url is not None,
-    ):
-        if request.callback_url:
-            validate_callback_url(str(request.callback_url))
-
-        # The job runs it like any LLM call; DecisionCallRequest only narrows the input.
-        llm_request = LLMCallRequest.model_validate(request.model_dump(mode="json"))
-        job_id = start_job(
-            db=session,
-            request=llm_request,
-            project_id=project_id,
-            organization_id=organization_id,
-            job_type=JobType.DECISION,
-            resource_type=WebhookResourceTypeEnum.DECISION,
-            config_tag=ConfigTag.DECISION,
-        )
-
-        job = JobCrud(session=session).get(job_id=job_id, project_id=project_id)
-        if not job:
-            raise HTTPException(status_code=404, detail="Job not found")
-
-        message = "Your decision is being generated"
-        if request.callback_url:
-            message += " and will be delivered via callback."
-
-        return APIResponse.success_response(
-            data=LLMJobImmediatePublic(
-                job_id=job.id,
-                status=job.status.value,
-                message=message,
-                job_inserted_at=job.inserted_at,
-                job_updated_at=job.updated_at,
-            )
-        )
-
-
-@router.get(
-    "/decision/call/{job_id}",
-    description=load_description("llm/get_decision_call.md"),
-    response_model=APIResponse[LLMJobPublic],
-    dependencies=[Depends(require_permission(Permission.REQUIRE_PROJECT))],
-    **doc(responses=GET_DECISION_CALL_RESPONSES),
-)
-def get_decision_call_status(
-    _current_user: AuthContextDep,
-    session: SessionDep,
-    job_id: UUID,
-) -> APIResponse[LLMJobPublic]:
-    """Poll a Decision job; returns the decision result when complete."""
-    return _job_status_response(_current_user, session, job_id, decision=True)

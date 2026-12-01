@@ -23,11 +23,11 @@ DECISION_MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024
 DECISION_MAX_TEXT_LENGTH = 10_000
 DECISION_IMAGE_MIME_TYPES = ("image/jpeg", "image/png", "image/webp")
 DECISION_URL_SCHEME = "https://"
-YES_NO_CHOICES = frozenset({"yes", "no"})
+NOUL_CHOICE_COUNT = 2
 
 # Id of the one question sent to the provider; its answer is read back by this id.
 DECISION_QUESTION_ID = "decision"
-# Provider question type; classification and yes_no are both sent as "choice".
+# Provider question type; classification and noul are both sent as "choice".
 DECISION_QUESTION_TYPE = "choice"
 # OpenAI image resolution; fixed in v0.
 DECISION_IMAGE_DETAIL = "auto"
@@ -38,7 +38,7 @@ DecisionProvider = Literal[Provider.OPENAI, Provider.GOOGLE_AISTUDIO]
 
 class DecisionTypeEnum(StrEnum):
     CLASSIFICATION = "classification"
-    YES_NO = "yes_no"
+    NOUL = "noul"
 
 
 class DecisionLLMParams(SQLModel):
@@ -48,7 +48,7 @@ class DecisionLLMParams(SQLModel):
 
     model: str = Field(..., min_length=1, description="Provider Decision model")
     decision_type: DecisionTypeEnum = Field(
-        ..., description="classification: your labels; yes_no: labels yes and no"
+        ..., description="classification: 2 to 20 labels; noul: exactly 2 labels"
     )
     instructions: str = Field(
         ...,
@@ -99,10 +99,10 @@ class DecisionLLMParams(SQLModel):
                     f"Description of '{label}' is longer than {DECISION_DESCRIPTION_MAX_LENGTH} characters."
                 )
 
-        if self.decision_type == DecisionTypeEnum.YES_NO:
-            if frozenset(self.choices) != YES_NO_CHOICES:
+        if self.decision_type == DecisionTypeEnum.NOUL:
+            if len(self.choices) != NOUL_CHOICE_COUNT:
                 raise ValueError(
-                    "A yes_no decision needs exactly the choices 'yes' and 'no'."
+                    f"A noul decision needs exactly {NOUL_CHOICE_COUNT} choices."
                 )
         elif not DECISION_MIN_CHOICES <= len(self.choices) <= DECISION_MAX_CHOICES:
             raise ValueError(

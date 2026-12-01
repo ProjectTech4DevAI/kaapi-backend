@@ -1898,7 +1898,7 @@ class TestDecisionMapping:
         kaapi_config = build_decision_config_blob(
             provider="google-aistudio",
             model="gemini-decision-1",
-            decision_type="yes_no",
+            decision_type="noul",
         ).completion
 
         native, warnings = transform_kaapi_config_to_native(db, kaapi_config)
@@ -1907,7 +1907,7 @@ class TestDecisionMapping:
         assert native.provider == "google-aistudio-native"
         assert native.type == "decision"
         assert native.params["model"] == "gemini-decision-1"
-        assert native.params["decision_type"] == "yes_no"
+        assert native.params["decision_type"] == "noul"
         assert native.params["questions"] == {
             "decision": {
                 "type": "choice",

@@ -974,7 +974,7 @@ class TestGoogleAIProviderDecision:
             type=CompletionType.DECISION,
             params={
                 "model": "gemini-decision-1",
-                "decision_type": "yes_no",
+                "decision_type": "noul",
                 "questions": {
                     "decision": {
                         "type": "choice",
@@ -1016,7 +1016,7 @@ class TestGoogleAIProviderDecision:
         response = result.response
         assert response.provider == "google-aistudio"
         assert response.model == "gemini-decision-1"
-        assert response.output.content.decision_type == "yes_no"
+        assert response.output.content.decision_type == "noul"
         assert response.output.content.choice == "yes"
         assert response.output.content.probabilities == {"yes": 0.99, "no": 0.01}
         assert result.usage.input_tokens == 1167

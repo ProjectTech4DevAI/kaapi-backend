@@ -21,6 +21,8 @@ from app.core.audio_utils import (
     strip_wav_header,
 )
 from app.models.llm import (
+    DecisionCallResponse,
+    DecisionLLMResponse,
     ImageContent,
     LLMCallResponse,
     LLMResponse,
@@ -645,8 +647,8 @@ class GoogleAIProvider(BaseProvider):
             return None, error_message
 
         usage = response.get("usage", {})
-        llm_response = LLMCallResponse(
-            response=LLMResponse(
+        llm_response = DecisionCallResponse(
+            response=DecisionLLMResponse(
                 provider_response_id=f"google-aistudio-decision-{uuid.uuid4().hex}",
                 model=model,
                 provider=provider,
