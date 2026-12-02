@@ -4,14 +4,17 @@ import pytest
 from pydantic import ValidationError
 
 from app.models.llm.constants import (
+    detected_language_tag,
     DEFAULT_ELEVENLABS_STT_MODEL,
     DEFAULT_ELEVENLABS_TTS_MODEL,
     DEFAULT_SARVAM_STT_MODEL,
     DEFAULT_SARVAM_TTS_MODEL,
     DEFAULT_STT_MODEL,
     DEFAULT_TTS_MODEL,
+    language_name,
 )
 from app.models.llm.request import (
+    ChainBlock,
     ConfigBlob,
     InlineValidator,
     NativeCompletionConfig,
@@ -220,3 +223,52 @@ class TestGuardrailEntryParsing:
         assert ref.is_enabled is False
         assert isinstance(inline, InlineValidator)
         assert inline.is_enabled is False
+
+
+class TestDetectedLanguageTag:
+    @pytest.mark.parametrize(
+        ("code", "expected"),
+        [
+            ("hi-IN", "hi-IN"),
+            ("hin", "hi-IN"),
+            ("eng", "en-IN"),
+            ("ory", "od-IN"),
+            ("ta", "ta-IN"),
+            ("fra", None),
+            ("unknown", None),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_maps_supported_codes_and_drops_the_rest(
+        self, code: str | None, expected: str | None
+    ) -> None:
+        assert detected_language_tag(code) == expected
+
+
+class TestLanguageName:
+    def test_known_code(self) -> None:
+        assert language_name("hi-IN") == "Hindi"
+
+    def test_code_shared_by_several_aliases_uses_english_name(self) -> None:
+        # od-IN is reachable from 'od', 'or', 'odia' and 'oriya'; ISO codes must not win.
+        assert language_name("od-IN") == "Odia"
+
+    def test_unknown_code_returned_as_is(self) -> None:
+        assert language_name("xx-YY") == "xx-YY"
+
+
+class TestChainBlockReplyLanguage:
+    def _block(self, reply_language: str) -> ChainBlock:
+        return ChainBlock.model_validate(
+            {
+                "config": {"id": str(uuid4()), "version": 1},
+                "reply_language": reply_language,
+            }
+        )
+
+    def test_language_name_normalised_to_bcp47(self) -> None:
+        assert self._block("hindi").reply_language == "hi-IN"
+
+    def test_auto_means_no_reply_language(self) -> None:
+        assert self._block("auto").reply_language is None

@@ -82,7 +82,7 @@ from app.models.llm.request import (
 )
 from app.core.cloud.storage import get_cloud_storage
 from app.core.storage_utils import upload_audio_bytes_to_s3
-from app.models.llm.constants import LlmAudioKindEnum
+from app.models.llm.constants import CompletionType, LlmAudioKindEnum, language_name
 from app.models.llm.response import (
     AudioOutput,
     LLMCallResponse,
@@ -96,7 +96,7 @@ from app.services.llm.mappers import (
     resolve_default_audio_provider,
     transform_kaapi_config_to_native,
 )
-from app.services.llm.providers.registry import get_llm_provider
+from app.services.llm.providers.registry import LLMProvider, get_llm_provider
 from app.utils import (
     APIResponse,
     download_audio_bytes,
@@ -599,6 +599,49 @@ def _substitute_detected_language_marker(
                 f"[_substitute_detected_language_marker] No language detected, falling back "
                 f"to {DETECTED_LANGUAGE_FALLBACK} for TTS | job_id={job_id}"
             )
+
+
+def _apply_reply_language(
+    config_blob: ConfigBlob, reply_language: str, job_id: UUID
+) -> ConfigBlob:
+    """Tell a text step to reply in `reply_language`, or use it as an unset TTS language."""
+    completion = config_blob.completion
+    line = f"Always reply in {language_name(reply_language)}, in its native script."
+    if isinstance(completion, KaapiTextCompletionConfig):
+        existing = completion.params.instructions
+        instructions = f"{existing}\n\n{line}" if existing else line
+        params = completion.params.model_copy(update={"instructions": instructions})
+    elif (
+        isinstance(completion, NativeCompletionConfig)
+        and completion.type == CompletionType.TEXT
+    ):
+        # Anthropic's Messages API takes the system prompt as `system`; the other native text APIs read `instructions`.
+        key = (
+            "system"
+            if completion.provider == LLMProvider.ANTHROPIC_NATIVE
+            else "instructions"
+        )
+        existing = completion.params.get(key)
+        if isinstance(existing, list):
+            # Anthropic also accepts `system` as a list of content blocks.
+            value = [*existing, {"type": "text", "text": line}]
+        else:
+            value = f"{existing}\n\n{line}" if existing else line
+        params = {**completion.params, key: value}
+    elif (
+        isinstance(completion, KaapiTTSCompletionConfig)
+        and completion.params.language is None
+    ):
+        params = completion.params.model_copy(update={"language": reply_language})
+    else:
+        return config_blob
+    logger.info(
+        f"[_apply_reply_language] Applying reply language {reply_language} to "
+        f"{completion.type} step | job_id={job_id}"
+    )
+    return config_blob.model_copy(
+        update={"completion": completion.model_copy(update={"params": params})}
+    )
 
 
 _LLM_OPERATION = "chat"
@@ -1236,6 +1279,7 @@ def execute_llm_call(
     include_guardrail_metadata: bool = False,
     chain_id: UUID | None = None,
     detected_language: str | None = None,
+    reply_language: str | None = None,
     record_call: bool = True,
 ) -> BlockResult:
     """Execute a single LLM call. Shared by /llm/call and /llm/chain.
@@ -1244,6 +1288,8 @@ def execute_llm_call(
 
     Args:
         detected_language: Language code detected by STT (used to replace {{detected}} marker in TTS)
+        reply_language: BCP-47 tag the reply should be in; appended as an instruction to
+            text configs and used as the TTS language when none is set
         record_call: When False the call is not production traffic — no `LlmCall`
             row is written, no AI spans are emitted and no LLM metrics are
             recorded. Used by evaluation runs.
@@ -1262,6 +1308,8 @@ def execute_llm_call(
             config_blob, error = _load_config_blob(session, config, ctx)
             if error:
                 return BlockResult(error=error)
+            if reply_language and config_blob is not None:
+                config_blob = _apply_reply_language(config_blob, reply_language, job_id)
 
             original_input_value = (
                 query.input.content.value
@@ -1755,6 +1803,7 @@ def execute_chain_job(
                     context=context,
                     include_provider_raw_response=block.include_provider_raw_response,
                     conversation=block.conversation,
+                    reply_language=block.reply_language,
                 )
                 for i, block in enumerate(request.blocks)
             ]
