@@ -1322,6 +1322,15 @@ def execute_llm_call(
                 interpolated = template.replace("{{input}}", query.input.content.value)
                 query.input.content.value = interpolated
 
+            if (
+                isinstance(query.input, TextInput)
+                and not query.input.content.value.strip()
+            ):
+                logger.warning(
+                    f"[execute_llm_call] Text input is empty after template interpolation | job_id={job_id}"
+                )
+                return BlockResult(error="Text input must not be empty.")
+
             request_metadata, guardrail_result = _run_input_guardrails(
                 session,
                 config=config,

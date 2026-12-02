@@ -334,15 +334,23 @@ class QueryParams(SQLModel):
 
     @model_validator(mode="after")
     def validate_input_not_empty(self) -> "QueryParams":
-        """Reject inputs that would reach the provider with no content."""
+        """Reject inputs that would reach the provider with no content.
+
+        Blank text is checked in execute_llm_call, after prompt_template interpolation.
+        """
         inputs = self.input if isinstance(self.input, list) else [self.input]
         if not inputs:
             raise ValueError("Input must contain at least one item.")
         for item in inputs:
-            if isinstance(item, TextInput) and not item.content.value.strip():
-                raise ValueError("Text input must not be empty.")
-            if isinstance(item, (ImageInput, PDFInput)) and item.content == []:
+            if isinstance(item, TextInput):
+                continue
+            contents = (
+                item.content if isinstance(item.content, list) else [item.content]
+            )
+            if not contents:
                 raise ValueError(f"{item.type} input must contain at least one file.")
+            if any(not content.value.strip() for content in contents):
+                raise ValueError(f"{item.type} input value must not be empty.")
         return self
 
 

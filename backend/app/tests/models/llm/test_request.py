@@ -231,8 +231,11 @@ class TestQueryParamsEmptyInput:
         "input_value",
         [
             "hello",
+            # Blank text may be filled by a prompt_template; execute_llm_call checks it.
+            "",
             {"type": "image", "content": {"value": "aGVsbG8="}},
             [{"type": "pdf", "content": [{"value": "aGVsbG8="}]}],
+            {"type": "audio", "content": {"value": "aGVsbG8="}},
         ],
     )
     def test_accepts_input_with_content(self, input_value: object) -> None:
@@ -241,9 +244,19 @@ class TestQueryParamsEmptyInput:
     @pytest.mark.parametrize(
         ("input_value", "message"),
         [
-            ("", "Text input must not be empty."),
-            ("   ", "Text input must not be empty."),
             ([], "Input must contain at least one item."),
+            (
+                {"type": "image", "content": {"value": "  "}},
+                "image input value must not be empty.",
+            ),
+            (
+                [{"type": "pdf", "content": [{"value": "aGVsbG8="}, {"value": ""}]}],
+                "pdf input value must not be empty.",
+            ),
+            (
+                {"type": "audio", "content": {"value": ""}},
+                "audio input value must not be empty.",
+            ),
             (
                 [{"type": "image", "content": []}],
                 "image input must contain at least one file.",
