@@ -44,7 +44,7 @@ from app.core.telemetry import (
     record_llm_call_started,
     suppress_http_instrumentation,
 )
-from app.crud.config import ConfigVersionCrud
+from app.crud.config import ConfigCrud, ConfigVersionCrud
 from app.crud.credentials import get_provider_credential
 from app.crud.project import is_tracing_enabled
 from app.crud.model_config import validate_blob_model_or_raise
@@ -70,6 +70,7 @@ from app.models.llm.request import (
     ChainStatus,
     ConfigBlob,
     ImageInput,
+    KaapiDecisionCompletionConfig,
     KaapiSTTCompletionConfig,
     KaapiTextCompletionConfig,
     KaapiTTSCompletionConfig,
@@ -82,6 +83,7 @@ from app.models.llm.request import (
 )
 from app.core.cloud.storage import get_cloud_storage
 from app.core.storage_utils import upload_audio_bytes_to_s3
+from app.models.config.config import ConfigTag
 from app.models.llm.constants import CompletionType, LlmAudioKindEnum, language_name
 from app.models.llm.response import (
     AudioOutput,
@@ -159,10 +161,54 @@ def _execute_provider_call(
         return decorated(completion_config, query, **kwargs)
 
 
+def check_config_tag_or_raise(
+    db: Session, config: LLMCallConfig, project_id: int, tag: ConfigTag
+) -> None:
+    """Each endpoint runs only its own configs: /llm/call DEFAULT, /decision/call DECISION.
+    Checked before the job is created so a mismatch is a 422, not a failed job."""
+    if config.id is not None and config.version is not None:
+        stored = ConfigCrud(session=db, project_id=project_id).exists_or_raise(
+            config.id
+        )
+        if stored.tag != tag:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Config '{config.id}' has tag '{stored.tag.value}'; this endpoint "
+                    f"runs only '{tag.value}' configs."
+                ),
+            )
+        if tag == ConfigTag.DECISION:
+            ConfigVersionCrud(
+                session=db, config_id=config.id, project_id=project_id
+            ).exists_or_raise(config.version)
+        return
+
+    if config.blob is None:
+        return
+    is_decision = config.blob.completion.type == CompletionType.DECISION
+    if is_decision != (tag == ConfigTag.DECISION):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "A decision config blob runs only on /decision/call."
+                if is_decision
+                else "/decision/call runs only decision config blobs."
+            ),
+        )
+
+
 def start_job(
-    db: Session, request: LLMCallRequest, project_id: int, organization_id: int
+    db: Session,
+    request: LLMCallRequest,
+    project_id: int,
+    organization_id: int,
+    job_type: JobType = JobType.LLM_API,
+    resource_type: WebhookResourceTypeEnum = WebhookResourceTypeEnum.LLM_CALL,
+    config_tag: ConfigTag = ConfigTag.DEFAULT,
 ) -> UUID:
-    """Create an LLM job and schedule Celery task."""
+    """Create an LLM job and schedule Celery task; /decision/call passes its own job, webhook and config types."""
+    check_config_tag_or_raise(db, request.config, project_id, config_tag)
     if not request.config.is_stored_config and request.config.blob:
         validate_blob_model_or_raise(db, request.config.blob)
 
@@ -182,7 +228,7 @@ def start_job(
 
         job_crud = JobCrud(session=db)
         job = job_crud.create(
-            job_type=JobType.LLM_API, trace_id=trace_id, project_id=project_id
+            job_type=job_type, trace_id=trace_id, project_id=project_id
         )
         _set_traceability_attributes(span, job_id=job.id)
 
@@ -190,6 +236,11 @@ def start_job(
             f"[start_job] Created job | job_id={job.id}, status={job.status}, project_id={project_id}"
         )
 
+        task_kwargs = (
+            {}
+            if resource_type == WebhookResourceTypeEnum.LLM_CALL
+            else {"resource_type": resource_type.value}
+        )
         try:
             task_id = start_llm_job(
                 project_id=project_id,
@@ -197,6 +248,7 @@ def start_job(
                 trace_id=trace_id,
                 request_data=request.model_dump(mode="json"),
                 organization_id=organization_id,
+                **task_kwargs,
             )
         except Exception as e:
             span.record_exception(e)
@@ -1115,6 +1167,7 @@ def _to_native_config(
             KaapiTextCompletionConfig,
             KaapiSTTCompletionConfig,
             KaapiTTSCompletionConfig,
+            KaapiDecisionCompletionConfig,
         ),
     ):
         completion_config, warnings = transform_kaapi_config_to_native(
@@ -1541,12 +1594,16 @@ def execute_job(
     job_id: str,
     task_id: str,
     task_instance,
+    resource_type: str = WebhookResourceTypeEnum.LLM_CALL.value,
 ) -> dict:
     """Celery task to process an LLM request asynchronously.
+
+    Also runs /decision/call jobs; `resource_type` labels their webhooks DECISION.
 
     Returns:
         dict: Serialized APIResponse[LLMCallResponse] on success, APIResponse[None] on failure
     """
+    webhook_resource_type = WebhookResourceTypeEnum(resource_type)
     request = LLMCallRequest(**request_data)
     # Input guardrails merge into request.request_metadata in place; keep the client's copy for webhook_log.
     client_request_metadata = copy.deepcopy(request.request_metadata)
@@ -1642,7 +1699,7 @@ def execute_job(
                             callback_url=callback_url_str,
                             data=callback_response.model_dump(),
                             webhook_secret=webhook_secret,
-                            resource_type=WebhookResourceTypeEnum.LLM_CALL,
+                            resource_type=webhook_resource_type,
                             resource_id=str(job_uuid),
                             project_id=project_id,
                             organization_id=organization_id,
@@ -1670,6 +1727,7 @@ def execute_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 request_metadata=client_request_metadata,
+                resource_type=webhook_resource_type,
             )
 
         except (Timeout, SoftTimeLimitExceeded):
@@ -1687,6 +1745,7 @@ def execute_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 request_metadata=client_request_metadata,
+                resource_type=webhook_resource_type,
             )
             raise
 
@@ -1706,6 +1765,7 @@ def execute_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 request_metadata=client_request_metadata,
+                resource_type=webhook_resource_type,
             )
         finally:
             # Ensure task spans are pushed promptly so Sentry dashboards update faster.

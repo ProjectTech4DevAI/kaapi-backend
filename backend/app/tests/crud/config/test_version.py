@@ -748,3 +748,17 @@ class TestReadLatest:
             version_crud.read_latest()
 
         assert exc_info.value.status_code == 404
+
+
+def test_deep_merge_drops_nulls_inside_a_new_dict(db: Session) -> None:
+    # An explicit tag skips the parent-config lookup; _deep_merge needs no rows.
+    crud = ConfigVersionCrud(
+        session=db, config_id=uuid4(), project_id=0, tag=ConfigTag.DEFAULT
+    )
+
+    merged = crud._deep_merge(
+        {"params": {"model": "gpt-4o"}},
+        {"params": {"metadata": {"obsolete": None, "topic": "school"}}},
+    )
+
+    assert merged == {"params": {"model": "gpt-4o", "metadata": {"topic": "school"}}}

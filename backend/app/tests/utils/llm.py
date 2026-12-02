@@ -21,6 +21,7 @@ from app.models.llm.response import (
     TextOutput,
     Usage,
 )
+from app.tests.utils.test_data import build_decision_config_blob
 from app.tests.utils.utils import get_organization, get_project
 
 
@@ -118,6 +119,56 @@ def create_llm_call_with_response(
     )
 
     return llm_call
+
+
+DECISION_RESPONSE_CONTENT = {
+    "type": "decision",
+    "content": {
+        "decision_type": "classification",
+        "choice": "watching video",
+        "confidence": 0.94,
+        "probabilities": {
+            "watching video": 0.94,
+            "students working": 0.05,
+            "uncertain": 0.01,
+        },
+    },
+}
+
+
+def create_decision_call_with_response(
+    db: Session, project_id: int, organization_id: int
+) -> Job:
+    """Persisted DECISION job whose llm_call holds a finished decision."""
+    job = JobCrud(db).create(
+        job_type=JobType.DECISION, trace_id="test-decision-trace", project_id=project_id
+    )
+    config_blob = build_decision_config_blob()
+    llm_call = create_llm_call(
+        db,
+        request=LLMCallRequest(
+            query=QueryParams(input="Twelve students watch a science video."),
+            config=LLMCallConfig(blob=config_blob),
+        ),
+        job_id=job.id,
+        project_id=project_id,
+        organization_id=organization_id,
+        resolved_config=config_blob,
+        original_provider="openai",
+    )
+    update_llm_call_response(
+        db,
+        llm_call_id=llm_call.id,
+        provider_response_id="openai-decision-abc123",
+        content=DECISION_RESPONSE_CONTENT,
+        usage={
+            "input_tokens": 2038,
+            "output_tokens": 0,
+            "total_tokens": 2038,
+            "reasoning_tokens": None,
+        },
+    )
+    return job
 
 
 def create_llm_call_with_audio_uri_response(

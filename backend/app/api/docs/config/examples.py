@@ -44,6 +44,31 @@ CONFIG_CREATE_EXAMPLES: Examples = {
             },
         },
     ),
+    "decision_classification": (
+        "Create a Decision config for /decision/call (tag DECISION)",
+        {
+            "name": "classroom-photo-classifier",
+            "description": "Classifies school activity photos",
+            "tag": "DECISION",
+            "config_blob": {
+                "completion": {
+                    "provider": "google-aistudio",
+                    "type": "decision",
+                    "params": {
+                        "model": "gemini-decision-1",
+                        "decision_type": "classification",
+                        "instructions": "Which label best describes this classroom photo?",
+                        "choices": {
+                            "watching video": "Students are watching content on a screen.",
+                            "students working": "Students are doing a task themselves.",
+                            "uncertain": "Cannot tell from the photo.",
+                        },
+                    },
+                }
+            },
+            "commit_message": "Initial classifier",
+        },
+    ),
 }
 
 CONFIG_UPDATE_EXAMPLES: Examples = {
@@ -64,6 +89,44 @@ CONFIG_VERSION_CREATE_EXAMPLES: Examples = {
                 "completion": {"params": {"model": "gpt-4o", "temperature": 0.5}}
             },
             "commit_message": "Switch to gpt-4o with higher temperature",
+        },
+    ),
+    "decision_edit_choices": (
+        "Decision config: add one choice and delete another (null deletes)",
+        {
+            "config_blob": {
+                "completion": {
+                    "params": {
+                        "choices": {
+                            "group discussion": "Students are talking in small groups.",
+                            "uncertain": None,
+                        }
+                    }
+                }
+            },
+            "commit_message": "Add group discussion, drop uncertain",
+        },
+    ),
+    "decision_replace_choices": (
+        "Decision config: replace all choices with a list",
+        {
+            "config_blob": {
+                "completion": {
+                    "params": {
+                        "choices": [
+                            {
+                                "value": "watching video",
+                                "description": "Students are watching content on a screen.",
+                            },
+                            {
+                                "value": "students working",
+                                "description": "Students are doing a task themselves.",
+                            },
+                        ]
+                    }
+                }
+            },
+            "commit_message": "Reset choices",
         },
     ),
 }

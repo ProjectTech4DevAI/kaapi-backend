@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 
 from app.models import ModelConfig
 from app.models.config.assessment_blob import AssessmentConfigBlob
-from app.models.config.config import ConfigTag
+from app.models.config.config import ConfigTag, check_completion_matches_tag
 from app.models.llm.constants import CompletionType
 from app.models.llm.constants import Provider as ProviderEnum
 from app.models.llm.request import CompletionConfig, ConfigBlob, KaapiLLMParams
@@ -150,6 +150,11 @@ def validate_config_blob_for_tag(
         blob = blob_type.model_validate(raw_blob)
     except ValidationError as e:
         raise HTTPException(status_code=422, detail=e.errors()) from e
+    if isinstance(blob, ConfigBlob):
+        try:
+            check_completion_matches_tag(tag, blob)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
     validate_blob_completion_models(session, blob)
     return blob
 

@@ -330,6 +330,44 @@ def create_test_config(
     return config
 
 
+DECISION_CLASSIFICATION_CHOICES = {
+    "watching video": "Students are watching content on a screen.",
+    "students working": "Students are doing a task themselves.",
+    "uncertain": "Cannot tell from the photo.",
+}
+DECISION_NOUL_CHOICES = {
+    "yes": "At least one student is clearly visible.",
+    "no": "No students are visible.",
+}
+
+
+def build_decision_config_blob(
+    provider: str = "openai",
+    model: str = "gpt-6-luna",
+    decision_type: str = "classification",
+    choices: dict[str, str] | None = None,
+) -> ConfigBlob:
+    """Kaapi Decision config blob; noul gets two choices by default."""
+    if choices is None:
+        choices = (
+            DECISION_NOUL_CHOICES
+            if decision_type == "noul"
+            else DECISION_CLASSIFICATION_CHOICES
+        )
+    return ConfigBlob(
+        completion=build_kaapi_completion_config(
+            provider=provider,
+            type="decision",
+            params={
+                "model": model,
+                "decision_type": decision_type,
+                "instructions": "Which label best describes this classroom photo?",
+                "choices": dict(choices),
+            },
+        )
+    )
+
+
 def build_anthropic_text_config_blob(**params: Any) -> ConfigBlob:
     """Kaapi-format Anthropic text config — the only shape the chatbot accepts."""
     return ConfigBlob(

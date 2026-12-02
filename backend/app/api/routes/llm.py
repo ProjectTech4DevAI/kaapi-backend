@@ -29,6 +29,7 @@ from app.models import (
     LLMJobPublic,
     JobStatus,
 )
+from app.models.job import JobType
 from app.models.llm.response import LLMOutput, LLMResponse, Usage
 from app.services.llm.jobs import start_job
 from app.utils import APIResponse, validate_callback_url, load_description
@@ -194,7 +195,7 @@ def get_llm_call_status(
         job_crud = JobCrud(session=session)
         job = job_crud.get(job_id=job_id, project_id=project_id)
 
-        if not job:
+        if not job or job.job_type == JobType.DECISION:
             raise HTTPException(status_code=404, detail="Job not found")
 
         llm_call_response = None

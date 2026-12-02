@@ -16,6 +16,7 @@ from app.models import (
     ConfigVersionUpdate,
 )
 from app.models.config.config import ConfigTag
+from app.models.llm.constants import CompletionType
 
 from .config import ConfigCrud
 
@@ -129,18 +130,19 @@ class ConfigVersionCrud:
     ) -> dict[str, Any]:
         """
         Deep merge two dictionaries.
-        Values from 'updates' override values in 'base'.
-        Nested dicts are merged recursively.
+        Values from 'updates' override values in 'base', nested dicts merge
+        recursively, and a None value deletes the key (lets a patch remove a choice).
         """
         result = base.copy()
 
         for key, value in updates.items():
-            if (
-                key in result
-                and isinstance(result[key], dict)
-                and isinstance(value, dict)
-            ):
-                result[key] = self._deep_merge(result[key], value)
+            if value is None:
+                result.pop(key, None)
+            elif isinstance(value, dict):
+                existing = result.get(key)
+                result[key] = self._deep_merge(
+                    existing if isinstance(existing, dict) else {}, value
+                )
             else:
                 result[key] = value
 
@@ -191,6 +193,17 @@ class ConfigVersionCrud:
                 status_code=400,
                 detail=f"Cannot change config type from '{existing_type}' to '{merged_type}'. Type is immutable.",
             )
+
+        if existing_type == CompletionType.DECISION:
+            existing_decision = existing_completion.get("params", {}).get(
+                "decision_type"
+            )
+            merged_decision = merged_completion.get("params", {}).get("decision_type")
+            if existing_decision != merged_decision:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Cannot change decision_type from '{existing_decision}' to '{merged_decision}'. Create a new config instead.",
+                )
 
     def read_one(self, version_number: int) -> ConfigVersion | None:
         """
