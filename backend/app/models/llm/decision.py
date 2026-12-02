@@ -32,8 +32,8 @@ DECISION_QUESTION_TYPE = "choice"
 # OpenAI image resolution; fixed in v0.
 DECISION_IMAGE_DETAIL = "auto"
 
-# Gemini Decision calls always go through Google AI Studio and its credential.
-DecisionProvider = Literal[Provider.OPENAI, Provider.GOOGLE_AISTUDIO]
+# Gemini Decision calls go through the Gemini API client; `google` uses the same client as `google-aistudio`.
+DecisionProvider = Literal[Provider.OPENAI, Provider.GOOGLE_AISTUDIO, Provider.GOOGLE]
 
 
 class DecisionTypeEnum(StrEnum):
@@ -114,7 +114,9 @@ class DecisionLLMParams(SQLModel):
 class KaapiDecisionCompletionConfig(SQLModel):
     """Kaapi-standardized Decision config; there is no native pass-through for Decision."""
 
-    provider: DecisionProvider = Field(..., description="openai or google-aistudio")
+    provider: DecisionProvider = Field(
+        ..., description="openai, google-aistudio or google"
+    )
     type: Literal[CompletionType.DECISION] = Field(
         ..., description="Completion config type"
     )

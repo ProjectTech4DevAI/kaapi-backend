@@ -148,19 +148,21 @@ class TestDecisionConfigBlob:
             **extra,
         }
 
-    @pytest.mark.parametrize("provider", ["openai", "google-aistudio"])
+    @pytest.mark.parametrize("provider", ["openai", "google-aistudio", "google"])
     def test_supported_providers_are_accepted(self, provider: str) -> None:
         blob = ConfigBlob.model_validate(self._blob(provider))
 
         assert blob.completion.type == "decision"
         assert blob.completion.provider == provider
 
-    @pytest.mark.parametrize("provider", ["google", "google-gcp", "anthropic"])
+    @pytest.mark.parametrize("provider", ["google-gcp", "anthropic"])
     def test_other_kaapi_providers_are_rejected(self, provider: str) -> None:
         with pytest.raises(ValidationError):
             ConfigBlob.model_validate(self._blob(provider))
 
-    @pytest.mark.parametrize("provider", ["openai-native", "google-aistudio-native"])
+    @pytest.mark.parametrize(
+        "provider", ["openai-native", "google-aistudio-native", "google-native"]
+    )
     def test_native_providers_are_rejected(self, provider: str) -> None:
         with pytest.raises(ValidationError, match="not a native one"):
             ConfigBlob.model_validate(self._blob(provider))

@@ -1918,3 +1918,17 @@ class TestDecisionMapping:
                 },
             }
         }
+
+    def test_google_decision_config_maps_to_google_native(self, db: Session):
+        kaapi_config = build_decision_config_blob(
+            provider="google",
+            model="gemini-decision-1",
+            decision_type="noul",
+        ).completion
+
+        native, warnings = transform_kaapi_config_to_native(db, kaapi_config)
+
+        assert warnings == []
+        assert native.provider == "google-native"
+        assert native.type == "decision"
+        assert native.params["questions"]["decision"]["type"] == "choice"

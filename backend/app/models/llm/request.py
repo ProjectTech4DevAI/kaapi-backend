@@ -626,7 +626,7 @@ class ConfigBlob(SQLModel):
         # Decision config internally after the client's config is validated.
         if str(completion.get("provider", "")).endswith("-native"):
             raise ValueError(
-                "Decision configs must use a Kaapi provider (openai or google-aistudio), not a native one."
+                "Decision configs must use a Kaapi provider (openai, google-aistudio or google), not a native one."
             )
         data["completion"] = KaapiDecisionCompletionConfig.model_validate(completion)
         return data
