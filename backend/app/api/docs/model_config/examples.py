@@ -48,6 +48,17 @@ MODEL_CREATE_EXAMPLES: Examples = {
             },
         ],
     ),
+    "decision_model": (
+        "Register a Decision model for /decision/call",
+        {
+            "provider": "google-aistudio",
+            "model_name": "gemini-decision-1",
+            "completion_type": ["decision"],
+            "input_modalities": ["TEXT", "IMAGE"],
+            "output_modalities": ["TEXT"],
+            "is_active": True,
+        },
+    ),
 }
 
 MODEL_UPDATE_EXAMPLES: Examples = {
@@ -74,6 +85,10 @@ MODEL_UPDATE_EXAMPLES: Examples = {
             "is_active": True,
         },
     ),
+    "enable_decision": (
+        "Also allow the model on /decision/call",
+        {"completion_type": ["text", "decision"]},
+    ),
 }
 
 MODEL_BULK_UPDATE_EXAMPLES: Examples = {
@@ -94,6 +109,16 @@ MODEL_BULK_UPDATE_EXAMPLES: Examples = {
                 "provider": "google",
                 "model_name": "gemini-2.0-flash",
                 "is_active": False,
+            },
+        ],
+    ),
+    "enable_decision": (
+        "Allow a model on /decision/call",
+        [
+            {
+                "provider": "openai",
+                "model_name": "gpt-6-luna",
+                "completion_type": ["text", "decision"],
             },
         ],
     ),

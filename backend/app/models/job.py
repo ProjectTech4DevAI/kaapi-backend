@@ -24,6 +24,7 @@ class JobType(str, Enum):
     LLM_GUARDRAILS = "LLM_GUARDRAILS"
     PROMPT_IMPROVEMENT = "PROMPT_IMPROVEMENT"
     ASSESSMENT = "ASSESSMENT"
+    DECISION = "DECISION"
 
 
 class Job(SQLModel, table=True):

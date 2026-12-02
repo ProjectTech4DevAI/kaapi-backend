@@ -11,6 +11,7 @@ from sqlalchemy.orm.base import NO_VALUE
 from sqlmodel import Field, Index, SQLModel, text
 
 from app.core.util import now
+from app.models.llm.constants import CompletionType
 from app.models.llm.request import ConfigBlob
 
 from .assessment_blob import AssessmentConfigBlob
@@ -22,6 +23,7 @@ class ConfigTag(StrEnum):
 
     DEFAULT = "default"
     ASSESSMENT = "ASSESSMENT"
+    DECISION = "DECISION"
 
 
 _CONFIG_TAG_PG_ENUM = postgresql.ENUM(
@@ -30,6 +32,15 @@ _CONFIG_TAG_PG_ENUM = postgresql.ENUM(
     values_callable=lambda enum_cls: [member.value for member in enum_cls],
     create_type=False,
 )
+
+
+def check_completion_matches_tag(tag: ConfigTag, blob: ConfigBlob) -> None:
+    """A DECISION config must carry a decision completion, and a DEFAULT config must not."""
+    is_decision = blob.completion.type == CompletionType.DECISION
+    if tag == ConfigTag.DECISION and not is_decision:
+        raise ValueError("A DECISION config needs completion.type 'decision'.")
+    if tag == ConfigTag.DEFAULT and is_decision:
+        raise ValueError("A decision completion needs tag 'DECISION'.")
 
 
 class ConfigBase(SQLModel):
@@ -142,7 +153,7 @@ class ConfigCreate(ConfigBase):
         default=ConfigTag.DEFAULT,
         description=(
             "Optional tag for classifying this config. Omit to store 'default'; "
-            "set 'ASSESSMENT' for assessment use."
+            "set 'ASSESSMENT' for assessment use or 'DECISION' for /decision/call."
         ),
     )
     config_blob: ConfigBlob | SkipJsonSchema[AssessmentConfigBlob] = Field(
@@ -178,8 +189,11 @@ class ConfigCreate(ConfigBase):
 
         # Validate against the single tag-appropriate model and return the
         # instance; its ValidationError (correct branch only) propagates as-is.
-        model = AssessmentConfigBlob if is_assessment else ConfigBlob
-        return model.model_validate(blob)
+        if is_assessment:
+            return AssessmentConfigBlob.model_validate(blob)
+        validated = ConfigBlob.model_validate(blob)
+        check_completion_matches_tag(ConfigTag(tag), validated)
+        return validated
 
     @model_validator(mode="after")
     def _check_blob_matches_tag(self) -> "ConfigCreate":

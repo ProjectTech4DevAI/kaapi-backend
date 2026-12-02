@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import openai
 
 from app.models.llm import (
+    ImageContent,
     NativeCompletionConfig,
     QueryParams,
 )
@@ -379,3 +380,137 @@ class TestOpenAIProvider:
         # Verify old conversation was removed
         call_args = mock_client.responses.create.call_args
         assert "conversation" not in call_args[1]
+
+
+DECISION_PHOTO_URL = "https://example.com/media/classroom-photo.jpg"
+
+
+class TestOpenAIDecision:
+    @pytest.fixture
+    def mock_client(self):
+        return MagicMock()
+
+    @pytest.fixture
+    def provider(self, mock_client):
+        return OpenAIProvider(client=mock_client)
+
+    @pytest.fixture
+    def decision_config(self):
+        return NativeCompletionConfig(
+            provider="openai-native",
+            type=CompletionType.DECISION,
+            params={
+                "model": "gpt-6-luna",
+                "decision_type": "classification",
+                "questions": [
+                    {
+                        "type": "choice",
+                        "name": "decision",
+                        "instructions": "Which label fits?",
+                        "choices": [
+                            {"value": "watching video", "description": "Screen."},
+                            {"value": "students working", "description": "Task."},
+                        ],
+                    }
+                ],
+            },
+        )
+
+    @pytest.fixture
+    def photo_input(self):
+        return [
+            ImageContent(format="url", value=DECISION_PHOTO_URL, mime_type="image/jpeg")
+        ]
+
+    def _answer(self, **answer):
+        return {
+            "model": "gpt-6-luna-2026-10-01",
+            "answers": [{"type": "choice", **answer}],
+            "usage": {"input_tokens": 2038, "output_tokens": 0, "total_tokens": 2038},
+        }
+
+    def test_decision_is_parsed(
+        self, provider, mock_client, decision_config, photo_input
+    ):
+        mock_client.post.return_value = self._answer(
+            choice="watching video",
+            confidence=0.97,
+            probabilities=[
+                {"value": "watching video", "probability": 0.97},
+                {"value": "students working", "probability": 0.03},
+            ],
+        )
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), photo_input
+        )
+
+        assert error is None
+        response = result.response
+        assert response.provider == "openai"
+        assert response.model == "gpt-6-luna-2026-10-01"
+        assert response.output.type == "decision"
+        assert response.output.content.decision_type == "classification"
+        assert response.output.content.choice == "watching video"
+        assert response.output.content.confidence == 0.97
+        assert response.output.content.probabilities == {
+            "watching video": 0.97,
+            "students working": 0.03,
+        }
+        assert result.usage.input_tokens == 2038
+
+    def test_request_body_sends_questions_and_image_with_auto_detail(
+        self, provider, mock_client, decision_config, photo_input
+    ):
+        mock_client.post.return_value = self._answer(choice="watching video")
+
+        provider.execute(decision_config, QueryParams(input="photo"), photo_input)
+
+        path = mock_client.post.call_args.args[0]
+        body = mock_client.post.call_args.kwargs["body"]
+        assert path == "/decisions"
+        assert body["model"] == "gpt-6-luna"
+        assert "decision_type" not in body
+        assert body["questions"] == decision_config.params["questions"]
+        assert body["input"] == [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_image",
+                        "image_url": DECISION_PHOTO_URL,
+                        "detail": "auto",
+                    }
+                ],
+            }
+        ]
+
+    def test_refusal_fails_the_call(
+        self, provider, mock_client, decision_config, photo_input
+    ):
+        mock_client.post.return_value = self._answer()
+        mock_client.post.return_value["answers"][0]["type"] = "refusal"
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), photo_input
+        )
+
+        assert result is None
+        assert "refused" in error
+
+    def test_unknown_model_returns_the_provider_error(
+        self, provider, mock_client, decision_config, photo_input
+    ):
+        mock_client.post.side_effect = openai.NotFoundError(
+            message="The model `gpt-0` does not exist",
+            response=MagicMock(status_code=404, request=MagicMock(), headers={}),
+            body=None,
+        )
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), photo_input
+        )
+
+        assert result is None
+        assert error.startswith("OpenAI resource not found")
+        assert "gpt-0" in error

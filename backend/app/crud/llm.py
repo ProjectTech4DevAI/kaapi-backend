@@ -3,13 +3,17 @@ import base64
 import json
 from datetime import datetime
 from uuid import UUID
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlmodel import Session, select
 
 from app.core.util import now
 from app.models.llm import LlmCall, LLMCallRequest, ConfigBlob
-from app.models.llm.constants import REDACT_LLM_CALL_RECORDS_SQL, REDACTION_PLACEHOLDER
+from app.models.llm.constants import (
+    REDACT_LLM_CALL_RECORDS_SQL,
+    REDACTION_PLACEHOLDER,
+    CompletionType,
+)
 from app.models.llm.request import (
     TextInput,
     AudioInput,
@@ -53,8 +57,42 @@ def serialize_input(query_input: QueryInput | str) -> str:
                 "size_bytes": len(query_input.content.value) * 3 // 4,
             }
         )
+    elif isinstance(query_input, ImageInput):
+        images = (
+            query_input.content
+            if isinstance(query_input.content, list)
+            else [query_input.content]
+        )
+        # Keep URLs; never store base64 image data in the row.
+        return json.dumps(
+            {
+                "type": "image",
+                "images": [
+                    {"format": "url", "mime_type": image.mime_type, "url": image.value}
+                    if image.format == "url"
+                    else {
+                        "format": image.format,
+                        "mime_type": image.mime_type,
+                        "size_bytes": len(image.value) * 3 // 4,
+                    }
+                    for image in images
+                ],
+            }
+        )
+    elif isinstance(query_input, list):
+        parts = cast(list[QueryInput], query_input)
+        return json.dumps([_serialize_part(part) for part in parts])
     else:
         return str(query_input)
+
+
+def _serialize_part(part: QueryInput) -> dict[str, Any]:
+    """One part of a multimodal input; PDF parts keep their previous string form."""
+    if isinstance(part, TextInput):
+        return {"type": "text", "value": part.content.value}
+    if isinstance(part, (ImageInput, AudioInput)):
+        return json.loads(serialize_input(part))
+    return {"type": part.type, "value": str(part)}
 
 
 def create_llm_call(
@@ -93,7 +131,7 @@ def create_llm_call(
     )
 
     input_type: Literal["text", "audio", "image", "pdf", "multimodal"]
-    output_type: Literal["text", "audio", "image"] | None
+    output_type: Literal["text", "audio", "image", "decision"] | None
 
     query_input = request.query.input
 
@@ -115,6 +153,9 @@ def create_llm_call(
     else:
         input_type = "text"
         output_type = "text"
+
+    if completion_type == CompletionType.DECISION:
+        output_type = "decision"
 
     model = (
         completion_config.params.get("model", "")

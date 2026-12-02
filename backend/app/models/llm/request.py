@@ -34,6 +34,16 @@ from app.models.llm.constants import (
     TTSProvider,
     normalize_bcp47_language,
 )
+from app.models.llm.decision import (
+    DECISION_IMAGE_MIME_TYPES,
+    DECISION_MAX_IMAGE_BYTES,
+    DECISION_MAX_IMAGES,
+    DECISION_MAX_TEXT_LENGTH,
+    DECISION_MAX_TOTAL_IMAGE_BYTES,
+    DECISION_URL_SCHEME,
+    DecisionLLMParams,
+    KaapiDecisionCompletionConfig,
+)
 
 
 class ParamSerialization:
@@ -201,7 +211,9 @@ class ProxyLLMParams(SQLModel):
         return self
 
 
-KaapiLLMParams = Union[TextLLMParams, STTLLMParams, TTSLLMParams, ProxyLLMParams]
+KaapiLLMParams = Union[
+    TextLLMParams, STTLLMParams, TTSLLMParams, ProxyLLMParams, DecisionLLMParams
+]
 
 
 # Input type models for discriminated union
@@ -447,7 +459,10 @@ class KaapiTTSCompletionConfig(SQLModel):
 
 KaapiCompletionConfig = Annotated[
     Union[
-        KaapiTextCompletionConfig, KaapiSTTCompletionConfig, KaapiTTSCompletionConfig
+        KaapiTextCompletionConfig,
+        KaapiSTTCompletionConfig,
+        KaapiTTSCompletionConfig,
+        KaapiDecisionCompletionConfig,
     ],
     Field(discriminator="type"),
 ]
@@ -457,6 +472,7 @@ _KAAPI_CONFIG_BY_TYPE: dict[CompletionType, type[SQLModel]] = {
     CompletionType.TEXT: KaapiTextCompletionConfig,
     CompletionType.STT: KaapiSTTCompletionConfig,
     CompletionType.TTS: KaapiTTSCompletionConfig,
+    CompletionType.DECISION: KaapiDecisionCompletionConfig,
 }
 
 
@@ -464,8 +480,17 @@ def build_kaapi_completion_config(
     *,
     provider: KaapiProvider | str | None,
     type: CompletionType | str,
-    params: TextLLMParams | STTLLMParams | TTSLLMParams | dict[str, Any],
-) -> KaapiTextCompletionConfig | KaapiSTTCompletionConfig | KaapiTTSCompletionConfig:
+    params: TextLLMParams
+    | STTLLMParams
+    | TTSLLMParams
+    | DecisionLLMParams
+    | dict[str, Any],
+) -> (
+    KaapiTextCompletionConfig
+    | KaapiSTTCompletionConfig
+    | KaapiTTSCompletionConfig
+    | KaapiDecisionCompletionConfig
+):
     """Construct the KaapiCompletionConfig variant matching `type`."""
     config_class = _KAAPI_CONFIG_BY_TYPE[CompletionType(type)]
     return config_class(provider=provider, type=type, params=params)
@@ -500,6 +525,7 @@ CompletionConfig = Annotated[
         KaapiTextCompletionConfig,
         KaapiSTTCompletionConfig,
         KaapiTTSCompletionConfig,
+        KaapiDecisionCompletionConfig,
         ProxyCompletionConfig,
     ],
     Field(discriminator="provider"),
@@ -583,6 +609,28 @@ class ConfigBlob(SQLModel):
                 completion["provider"] = Provider.PROXY.value
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_decision_completion(cls, data: Any) -> Any:
+        """Validate a Decision completion against its own model, so a bad config
+        reports the real problem instead of one error per union member."""
+        if not isinstance(data, dict):
+            return data
+        completion = data.get("completion")
+        if (
+            not isinstance(completion, dict)
+            or completion.get("type") != CompletionType.DECISION.value
+        ):
+            return data
+        # Checked here, not on NativeCompletionConfig: the mapper builds a native
+        # Decision config internally after the client's config is validated.
+        if str(completion.get("provider", "")).endswith("-native"):
+            raise ValueError(
+                "Decision configs must use a Kaapi provider (openai, google-aistudio or google), not a native one."
+            )
+        data["completion"] = KaapiDecisionCompletionConfig.model_validate(completion)
+        return data
+
     # used for llm-chain to provide prompt interpolation
     prompt_template: PromptTemplate | None = Field(
         default=None,
@@ -601,6 +649,17 @@ class ConfigBlob(SQLModel):
     # Future additions:
     # classifier: ClassifierConfig | None = None
     # pre_filter: PreFilterConfig | None = None
+
+    @model_validator(mode="after")
+    def _validate_decision_blob(self) -> Self:
+        # Input guardrails are planned for Decision; output guardrails and templates never apply.
+        if self.completion.type != CompletionType.DECISION:
+            return self
+        if self.input_guardrails or self.output_guardrails:
+            raise ValueError("Guardrails are not supported on a Decision config.")
+        if self.prompt_template is not None:
+            raise ValueError("prompt_template is not supported on a Decision config.")
+        return self
 
 
 class LLMCallConfig(SQLModel):
@@ -703,6 +762,90 @@ class LLMCallRequest(SQLModel):
     )
 
 
+DecisionInput = Annotated[Union[TextInput, ImageInput], Field(discriminator="type")]
+
+
+class DecisionQueryParams(SQLModel):
+    """Decision call input: text and images only, no conversation, size-limited."""
+
+    model_config = {"extra": "forbid"}
+
+    input: str | DecisionInput | list[DecisionInput] = Field(
+        ..., description="Text, one or more images, or text and images together"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_input(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("input"), str):
+            data["input"] = {
+                "type": "text",
+                "content": {"format": "text", "value": data["input"]},
+            }
+        return data
+
+    @model_validator(mode="after")
+    def _check_limits(self) -> Self:
+        parts = self.input if isinstance(self.input, list) else [self.input]
+        images = [
+            image
+            for part in parts
+            if isinstance(part, ImageInput)
+            for image in (
+                part.content if isinstance(part.content, list) else [part.content]
+            )
+        ]
+        text_length = sum(
+            len(part.content.value) for part in parts if isinstance(part, TextInput)
+        )
+        if text_length > DECISION_MAX_TEXT_LENGTH:
+            raise ValueError(
+                f"Text input is longer than {DECISION_MAX_TEXT_LENGTH} characters."
+            )
+        if len(images) > DECISION_MAX_IMAGES:
+            raise ValueError(f"At most {DECISION_MAX_IMAGES} images per request.")
+
+        total_bytes = 0
+        for image in images:
+            if image.mime_type not in DECISION_IMAGE_MIME_TYPES:
+                raise ValueError(
+                    f"Image mime_type must be one of {', '.join(DECISION_IMAGE_MIME_TYPES)}."
+                )
+            if image.format == "url":
+                if not image.value.startswith(DECISION_URL_SCHEME):
+                    raise ValueError("Image URLs must use https.")
+                continue
+            # Each 4 base64 chars decode to 3 bytes; trailing '=' padding is not data.
+            size = len(image.value) * 3 // 4 - image.value[-2:].count("=")
+            if size > DECISION_MAX_IMAGE_BYTES:
+                raise ValueError(
+                    f"A base64 image is larger than {DECISION_MAX_IMAGE_BYTES // (1024 * 1024)} MB."
+                )
+            total_bytes += size
+        if total_bytes > DECISION_MAX_TOTAL_IMAGE_BYTES:
+            raise ValueError(
+                f"Base64 images exceed {DECISION_MAX_TOTAL_IMAGE_BYTES // (1024 * 1024)} MB in total; send URLs instead."
+            )
+        return self
+
+
+class DecisionCallRequest(SQLModel):
+    """API request for POST /decision/call; the job runs it as an LLMCallRequest."""
+
+    query: DecisionQueryParams = Field(..., description="Decision input")
+    config: LLMCallConfig = Field(
+        ...,
+        description="A Decision config, by reference (id + version) or as a config blob",
+    )
+    callback_url: HttpUrl | None = Field(
+        default=None, description="Webhook URL for async response delivery"
+    )
+    request_metadata: dict[str, Any] | None = Field(
+        default=None,
+        description="Client metadata, returned in the webhook and poll response metadata",
+    )
+
+
 class LlmCall(SQLModel, table=True):
     """
     Database model for tracking LLM API call requests and responses.
@@ -791,7 +934,7 @@ class LlmCall(SQLModel, table=True):
         ),
     )
 
-    output_type: Literal["text", "audio", "image"] | None = Field(
+    output_type: Literal["text", "audio", "image", "decision"] | None = Field(
         default=None,
         sa_column=sa.Column(
             sa.String,
