@@ -648,11 +648,6 @@ class GoogleAIProvider(BaseProvider):
         )
         if include_provider_raw_response:
             llm_response.provider_raw_response = cast(dict[str, object], response)
-
-        logger.info(
-            f"[GoogleAIProvider._execute_decision] Decision answered | "
-            f"provider={provider}, model={model}, choice={answer['choice']}"
-        )
         return llm_response, None
 
     def execute(
