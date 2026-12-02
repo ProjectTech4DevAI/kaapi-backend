@@ -12,8 +12,11 @@ block first.
 Postgres cannot drop an enum value, so downgrade only reverts the model_config
 rows; the four enum values stay, as in earlier enum migrations.
 
-gemini-decision-1 has no pricing yet: analytics skips its cost until one is set.
-The upsert leaves pricing alone so a price added later survives a re-run.
+Both Decision models carry their price under a "decision" pricing key;
+gpt-6-luna keeps its text pricing next to it. Decision calls bill input
+tokens only.
+The gemini-decision-1 upsert fills pricing only when it is empty, so a price
+changed later survives a re-run.
 """
 
 from alembic import op
@@ -41,6 +44,8 @@ def upgrade():
         SET completion_type = array_append(
                 completion_type, 'decision'::global.completion_type_enum
             ),
+            pricing = COALESCE(pricing, '{}'::jsonb)
+                || '{"decision": {"input_token_cost": 0.1, "output_token_cost": 0}}'::jsonb,
             updated_at = NOW()
         WHERE provider = 'openai'
           AND model_name = 'gpt-6-luna'
@@ -58,10 +63,11 @@ def upgrade():
              ARRAY['decision']::global.completion_type_enum[],
              '{}',
              '{TEXT,IMAGE}', '{TEXT}',
-             NULL,
+             '{"decision": {"input_token_cost": 0.1, "output_token_cost": 0}}',
              true, NOW(), NOW())
         ON CONFLICT (provider, model_name) DO UPDATE SET
             completion_type = EXCLUDED.completion_type,
+            pricing         = COALESCE(global.model_config.pricing, EXCLUDED.pricing),
             updated_at      = NOW()
         """
     )
@@ -74,6 +80,7 @@ def downgrade():
         SET completion_type = array_remove(
                 completion_type, 'decision'::global.completion_type_enum
             ),
+            pricing = pricing - 'decision',
             updated_at = NOW()
         WHERE provider = 'openai' AND model_name = 'gpt-6-luna'
         """
