@@ -332,6 +332,19 @@ class QueryParams(SQLModel):
                 }
         return data
 
+    @model_validator(mode="after")
+    def validate_input_not_empty(self) -> "QueryParams":
+        """Reject inputs that would reach the provider with no content."""
+        inputs = self.input if isinstance(self.input, list) else [self.input]
+        if not inputs:
+            raise ValueError("Input must contain at least one item.")
+        for item in inputs:
+            if isinstance(item, TextInput) and not item.content.value.strip():
+                raise ValueError("Text input must not be empty.")
+            if isinstance(item, (ImageInput, PDFInput)) and item.content == []:
+                raise ValueError(f"{item.type} input must contain at least one file.")
+        return self
+
 
 class NativeCompletionConfig(SQLModel):
     """
