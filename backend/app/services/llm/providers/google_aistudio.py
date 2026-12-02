@@ -628,7 +628,7 @@ class GoogleAIProvider(BaseProvider):
         usage = response.get("usage", {})
         llm_response = DecisionCallResponse(
             response=DecisionLLMResponse(
-                provider_response_id=f"google-aistudio-decision-{uuid.uuid4().hex}",
+                provider_response_id=f"{provider}-decision-{uuid.uuid4().hex}",
                 model=model,
                 provider=provider,
                 output=DecisionOutput(

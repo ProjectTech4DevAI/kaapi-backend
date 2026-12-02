@@ -1015,6 +1015,7 @@ class TestGoogleAIProviderDecision:
         assert error is None
         response = result.response
         assert response.provider == "google-aistudio"
+        assert response.provider_response_id.startswith("google-aistudio-decision-")
         assert response.model == "gemini-decision-1"
         assert response.output.content.decision_type == "noul"
         assert response.output.content.choice == "yes"
@@ -1038,6 +1039,23 @@ class TestGoogleAIProviderDecision:
         assert body["questions"] == decision_config.params["questions"]
         assert "decision_type" not in body
         assert body["input"] == [{"type": "text", "text": "Empty classroom."}]
+
+    def test_google_provider_is_reported_as_google(
+        self, provider, mock_client, decision_config
+    ):
+        self._reply(
+            mock_client,
+            {"answers": {"decision": {"choice": "yes", "probabilities": {"yes": 1.0}}}},
+        )
+        config = decision_config.model_copy(update={"provider": "google-native"})
+
+        result, error = provider.execute(
+            config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert error is None
+        assert result.response.provider == "google"
+        assert result.response.provider_response_id.startswith("google-decision-")
 
     def test_blocked_input_fails_the_call(self, provider, mock_client, decision_config):
         self._reply(
