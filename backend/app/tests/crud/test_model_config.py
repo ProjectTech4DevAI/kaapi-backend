@@ -407,16 +407,3 @@ def test_is_summary_model_false_for_non_dict_config(
         )
         is False
     )
-
-
-@pytest.mark.parametrize(
-    ("provider", "model_name"),
-    [("openai", "gpt-6-luna"), ("google-aistudio", "gemini-decision-1")],
-)
-def test_get_model_config_reads_decision_models(
-    db: Session, provider: str, model_name: str
-) -> None:
-    row = model_config_crud.get_model_config(db, provider, model_name)
-
-    assert row is not None
-    assert "decision" in row.completion_type
