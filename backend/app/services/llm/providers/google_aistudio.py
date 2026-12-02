@@ -639,6 +639,9 @@ class GoogleAIProvider(BaseProvider):
             error_message = (
                 f"[GEMINI] Input blocked by Gemini (block_reason={block_reason}): "
                 f"{feedback.get('block_reason_message', '')}. Review the input and retry."
+                if block_reason
+                else "[GEMINI] Decision response had no answer. Retry the request; if "
+                "the issue persists, contact Kaapi."
             )
             logger.warning(
                 f"[GoogleAIProvider._execute_decision] {error_message} | "

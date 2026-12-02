@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 from pydantic import ValidationError
 
@@ -221,6 +223,22 @@ class TestDecisionQueryParams:
             DecisionQueryParams.model_validate(
                 {"input": _base64_image(5 * 1024 * 1024 + 1024)}
             )
+
+    def test_base64_image_of_exactly_5_mb_is_accepted(self) -> None:
+        value = base64.b64encode(bytes(5 * 1024 * 1024)).decode()
+
+        DecisionQueryParams.model_validate(
+            {
+                "input": {
+                    "type": "image",
+                    "content": {
+                        "format": "base64",
+                        "value": value,
+                        "mime_type": "image/jpeg",
+                    },
+                }
+            }
+        )
 
     def test_base64_images_over_10_mb_in_total_are_rejected(self) -> None:
         four_mb = _base64_image(4 * 1024 * 1024)["content"]

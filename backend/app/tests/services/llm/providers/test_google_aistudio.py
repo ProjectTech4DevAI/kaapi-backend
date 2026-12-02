@@ -1057,6 +1057,19 @@ class TestGoogleAIProviderDecision:
         assert result is None
         assert "block_reason=SAFETY" in error
 
+    def test_missing_answer_is_not_reported_as_blocked(
+        self, provider, mock_client, decision_config
+    ):
+        self._reply(mock_client, {"answers": {}})
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert result is None
+        assert "no answer" in error
+        assert "blocked" not in error
+
     def test_empty_response_fails_the_call(
         self, provider, mock_client, decision_config
     ):

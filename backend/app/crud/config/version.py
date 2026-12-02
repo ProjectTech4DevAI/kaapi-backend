@@ -138,12 +138,11 @@ class ConfigVersionCrud:
         for key, value in updates.items():
             if value is None:
                 result.pop(key, None)
-            elif (
-                key in result
-                and isinstance(result[key], dict)
-                and isinstance(value, dict)
-            ):
-                result[key] = self._deep_merge(result[key], value)
+            elif isinstance(value, dict):
+                existing = result.get(key)
+                result[key] = self._deep_merge(
+                    existing if isinstance(existing, dict) else {}, value
+                )
             else:
                 result[key] = value
 

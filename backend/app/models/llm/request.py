@@ -815,8 +815,8 @@ class DecisionQueryParams(SQLModel):
                 if not image.value.startswith(DECISION_URL_SCHEME):
                     raise ValueError("Image URLs must use https.")
                 continue
-            # base64 decodes to about three quarters of its length.
-            size = len(image.value) * 3 // 4
+            # Each 4 base64 chars decode to 3 bytes; trailing '=' padding is not data.
+            size = len(image.value) * 3 // 4 - image.value[-2:].count("=")
             if size > DECISION_MAX_IMAGE_BYTES:
                 raise ValueError(
                     f"A base64 image is larger than {DECISION_MAX_IMAGE_BYTES // (1024 * 1024)} MB."
