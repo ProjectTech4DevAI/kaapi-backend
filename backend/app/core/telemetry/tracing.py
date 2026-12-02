@@ -21,8 +21,8 @@ from opentelemetry.trace import SpanContext, SpanKind, StatusCode, format_span_i
 from sentry_sdk.integrations.opentelemetry import SentryPropagator, SentrySpanProcessor
 from sentry_sdk.tracing import Span as SentrySpan
 
-from app.core.telemetry.constants import HTTP_ROUTE
 from app.core.config import settings
+from app.core.telemetry.constants import HTTP_ROUTE
 
 logger = logging.getLogger(__name__)
 

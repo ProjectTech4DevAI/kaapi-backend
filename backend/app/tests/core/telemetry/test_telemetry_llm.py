@@ -28,6 +28,7 @@ class TestRecordLlmCallMetrics:
 
         attrs = _metric_calls(fake)["llm.call.count"]["attributes"]
         assert attrs["gen_ai.system"] == "openai"
+        assert attrs["gen_ai.provider.name"] == "openai"
         assert attrs["tenant.org_id"] == "1"
         assert attrs["tenant.project_id"] == "2"
 

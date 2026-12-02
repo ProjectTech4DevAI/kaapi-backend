@@ -22,6 +22,9 @@ _log_context_var: ContextVar[dict[str, str] | None] = ContextVar(
     "kaapi_log_context", default=None
 )
 
+# Kwargs can't carry dotted names, so log_context(org_id=...) is stored under the tenant keys.
+_TENANT_FIELD_KEYS = {"org_id": TENANT_ORG_ID, "project_id": TENANT_PROJECT_ID}
+
 
 class LogModuleEnum(StrEnum):
     KNOWLEDGEBASE = "knowledgebase"
@@ -117,9 +120,9 @@ def set_request_log_context(
     current = _log_context_var.get() or {}
     payload = dict(current)
     if org_id is not None:
-        payload["org_id"] = str(org_id)
+        payload[TENANT_ORG_ID] = str(org_id)
     if project_id is not None:
-        payload["project_id"] = str(project_id)
+        payload[TENANT_PROJECT_ID] = str(project_id)
     _log_context_var.set(payload)
 
     try:
@@ -176,7 +179,7 @@ def log_context(
     for key, value in fields.items():
         if value is None:
             continue
-        payload[key] = str(value)
+        payload[_TENANT_FIELD_KEYS.get(key, key)] = str(value)
     token = _log_context_var.set(payload)
     try:
         yield

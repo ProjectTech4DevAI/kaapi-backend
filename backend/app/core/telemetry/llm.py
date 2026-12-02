@@ -44,6 +44,7 @@ def _llm_call_attrs(
 ) -> dict[str, str]:
     attrs: dict[str, str] = {
         GEN_AI_SYSTEM: provider,
+        GEN_AI_PROVIDER_NAME: provider,
         GEN_AI_REQUEST_MODEL: model,
         GEN_AI_OPERATION_NAME: operation,
     }
