@@ -1,6 +1,6 @@
 import logging
 import uuid
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, cast
 
 import openai
 from openai import OpenAI
@@ -23,38 +23,13 @@ from app.crud.model_config import NATIVE_PROVIDER_SUFFIX
 from app.models.llm.constants import DEFAULT_TEXT_MODELS, CompletionType
 from app.models.llm.decision import (
     DECISION_IMAGE_DETAIL,
+    OpenAIDecisionResponse,
     DecisionContent,
     DecisionOutput,
 )
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
-
-
-class _OpenAIDecisionProbability(TypedDict):
-    value: str
-    probability: float
-
-
-class _OpenAIDecisionAnswer(TypedDict):
-    type: str
-    choice: NotRequired[str]
-    confidence: NotRequired[float]
-    probabilities: NotRequired[list[_OpenAIDecisionProbability]]
-
-
-class _OpenAIDecisionUsage(TypedDict, total=False):
-    input_tokens: int
-    output_tokens: int
-    total_tokens: int
-
-
-class _OpenAIDecisionResponse(TypedDict):
-    """JSON body of POST /decisions; only the fields Kaapi reads."""
-
-    answers: list[_OpenAIDecisionAnswer]
-    model: NotRequired[str]
-    usage: NotRequired[_OpenAIDecisionUsage]
 
 
 class OpenAIProvider(BaseProvider):
@@ -121,7 +96,7 @@ class OpenAIProvider(BaseProvider):
 
         # client.decisions arrives in openai 3.x; post() keeps the SDK's auth, retries and typed errors.
         response = cast(
-            _OpenAIDecisionResponse,
+            OpenAIDecisionResponse,
             self.client.post(
                 "/decisions",
                 cast_to=object,

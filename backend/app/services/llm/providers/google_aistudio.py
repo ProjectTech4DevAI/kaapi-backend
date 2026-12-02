@@ -2,7 +2,7 @@ import base64
 import json
 import logging
 import uuid
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, cast
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -43,6 +43,7 @@ from app.models.llm.constants import (
 from app.crud.model_config import NATIVE_PROVIDER_SUFFIX
 from app.models.llm.decision import (
     DECISION_QUESTION_ID,
+    GeminiDecisionResponse,
     DecisionContent,
     DecisionOutput,
 )
@@ -50,31 +51,6 @@ from app.models.llm.response import AudioContent, AudioOutput
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
-
-
-class _GeminiDecisionAnswer(TypedDict):
-    choice: str
-    confidence: NotRequired[float]
-    probabilities: NotRequired[dict[str, float]]
-
-
-class _GeminiPromptFeedback(TypedDict, total=False):
-    block_reason: str
-    block_reason_message: str
-
-
-class _GeminiDecisionUsage(TypedDict, total=False):
-    total_input_tokens: int
-    total_output_tokens: int
-    total_tokens: int
-
-
-class _GeminiDecisionResponse(TypedDict):
-    """JSON body of POST /v1beta/decisions; only the fields Kaapi reads."""
-
-    answers: NotRequired[dict[str, _GeminiDecisionAnswer]]
-    prompt_feedback: NotRequired[_GeminiPromptFeedback]
-    usage: NotRequired[_GeminiDecisionUsage]
 
 
 class GoogleAIProvider(BaseProvider):
@@ -630,7 +606,7 @@ class GoogleAIProvider(BaseProvider):
                 f"provider={provider}, model={model}"
             )
             return None, error_message
-        response = cast(_GeminiDecisionResponse, json.loads(http_response.body))
+        response = cast(GeminiDecisionResponse, json.loads(http_response.body))
 
         feedback = response.get("prompt_feedback", {})
         block_reason = feedback.get("block_reason")

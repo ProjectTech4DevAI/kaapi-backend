@@ -5,7 +5,7 @@ not import from them.
 """
 
 from enum import StrEnum
-from typing import Literal, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from pydantic import field_validator, model_validator
 from sqlmodel import Field, SQLModel
@@ -138,3 +138,55 @@ class DecisionContent(SQLModel):
 class DecisionOutput(SQLModel):
     type: Literal["decision"] = "decision"
     content: DecisionContent
+
+
+# Raw provider /decisions response bodies, typed for the fields Kaapi reads.
+class OpenAIDecisionProbability(TypedDict):
+    value: str
+    probability: float
+
+
+class OpenAIDecisionAnswer(TypedDict):
+    type: str
+    choice: NotRequired[str]
+    confidence: NotRequired[float]
+    probabilities: NotRequired[list[OpenAIDecisionProbability]]
+
+
+class OpenAIDecisionUsage(TypedDict, total=False):
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+class OpenAIDecisionResponse(TypedDict):
+    """OpenAI POST /decisions JSON body; only the fields Kaapi reads."""
+
+    answers: list[OpenAIDecisionAnswer]
+    model: NotRequired[str]
+    usage: NotRequired[OpenAIDecisionUsage]
+
+
+class GeminiDecisionAnswer(TypedDict):
+    choice: str
+    confidence: NotRequired[float]
+    probabilities: NotRequired[dict[str, float]]
+
+
+class GeminiPromptFeedback(TypedDict, total=False):
+    block_reason: str
+    block_reason_message: str
+
+
+class GeminiDecisionUsage(TypedDict, total=False):
+    total_input_tokens: int
+    total_output_tokens: int
+    total_tokens: int
+
+
+class GeminiDecisionResponse(TypedDict):
+    """Gemini POST /v1beta/decisions JSON body; only the fields Kaapi reads."""
+
+    answers: NotRequired[dict[str, GeminiDecisionAnswer]]
+    prompt_feedback: NotRequired[GeminiPromptFeedback]
+    usage: NotRequired[GeminiDecisionUsage]
