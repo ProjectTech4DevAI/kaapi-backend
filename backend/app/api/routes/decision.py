@@ -66,7 +66,7 @@ def decision_call(
         system="llm-call",
         lifecycle="api.decision.call",
         project_id=project_id,
-        organization_id=organization_id,
+        org_id=organization_id,
         callback_enabled=request.callback_url is not None,
     ):
         if request.callback_url:
@@ -124,7 +124,7 @@ def get_decision_call_status(
         lifecycle="api.decision.call.status",
         job_id=str(job_id),
         project_id=project_id,
-        organization_id=_current_user.organization_.id,
+        org_id=_current_user.organization_.id,
     ):
         job = JobCrud(session=session).get(job_id=job_id, project_id=project_id)
         if not job or job.job_type != JobType.DECISION:

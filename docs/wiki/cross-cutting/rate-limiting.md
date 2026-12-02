@@ -24,7 +24,7 @@ Each category is its own bucket: eval runs never eat into prompt-improvement cap
 ## Response contract
 - Status `429`, header `Retry-After: <seconds>`, body is the standard `APIResponse` failure with a generic `error`: `Too many requests. Please try again in N seconds.` The category, the limit value and the per-org scope are never exposed.
 - Each rejection logs `[enforce_rate_limit]` at warning with `category`, `org_id`, `project_id` and `retry_after`.
-- Each rejection also emits a Sentry warning via `core/telemetry/metrics.py::record_rate_limit_exceeded`: tags `alert.type=rate_limit_exceeded`, `tenant.organization_id`, `tenant.project_id`, `route_category`; extra `limit_per_minute`. No app-side throttling: the message carries the org id, so Sentry groups one issue per org, and the Discord alert rule's throttling controls notification frequency. Every rejection still counts toward Sentry event quota.
+- Each rejection also emits a Sentry warning via `core/telemetry/metrics.py::record_rate_limit_exceeded`: tags `alert.type=rate_limit_exceeded`, `tenant.org_id`, `tenant.project_id` (strings; project omitted when absent), `http.route_category`; extra `limit_per_minute`. No app-side throttling: the message carries the org id, so Sentry groups one issue per org, and the Discord alert rule's throttling controls notification frequency. Every rejection still counts toward Sentry event quota.
 
 ## Adding a limit to an endpoint
 1. Add a `*_RATE_LIMIT_PER_MINUTE` setting in `core/config.py`.

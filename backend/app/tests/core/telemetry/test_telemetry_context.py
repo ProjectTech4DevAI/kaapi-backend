@@ -31,7 +31,10 @@ class TestSetRequestLogContext:
         with patch.object(telemetry, "sentry_sdk", fake):
             telemetry.set_request_log_context(org_id=3, project_id=5)
 
-        assert telemetry._log_context_var.get() == {"org_id": "3", "project_id": "5"}
+        assert telemetry._log_context_var.get() == {
+            "tenant.org_id": "3",
+            "tenant.project_id": "5",
+        }
 
     def test_org_and_project_set_as_tags(self) -> None:
         fake = _active_sentry()
@@ -53,7 +56,10 @@ class TestSetRequestLogContext:
         with patch.object(telemetry, "sentry_sdk", fake):
             telemetry.set_request_log_context(org_id=3, project_id=5)
 
-        assert telemetry._log_context_var.get() == {"org_id": "3", "project_id": "5"}
+        assert telemetry._log_context_var.get() == {
+            "tenant.org_id": "3",
+            "tenant.project_id": "5",
+        }
         fake.set_tag.assert_not_called()
 
 
