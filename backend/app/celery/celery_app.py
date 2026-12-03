@@ -153,12 +153,10 @@ def initialize_worker_process(**_) -> None:
 
 @worker_init.connect
 def initialize_worker(**_) -> None:
-    """Initialize the worker main process; runs before the prefork pool forks."""
+    """Runs in the main process before the pool forks."""
     _initialize_worker_observability()
 
-    # Imported once here so forked children inherit it; a per-child cold import
-    # under CPU pressure outlasts worker_proc_alive_timeout and triggers a
-    # SIGKILL/refork loop (#1356).
+    # Children inherit this import; per-child cold imports caused SIGKILL loops (#1356)
     import app.services.llm.jobs  # noqa: F401
 
 
