@@ -84,7 +84,7 @@ def create_llm_call_with_response(
         completion=build_kaapi_completion_config(
             provider="openai",
             params={
-                "model": "gpt-4o",
+                "model": "gpt-6-luna",
                 "instructions": "You are helpful.",
                 "temperature": 0.7,
             },
@@ -188,7 +188,7 @@ def create_llm_call_with_audio_uri_response(
         completion=build_kaapi_completion_config(
             provider="openai",
             params={
-                "model": "gpt-4o",
+                "model": "gpt-6-luna",
                 "instructions": "You are helpful.",
                 "temperature": 0.7,
             },

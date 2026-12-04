@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 from app.models import ModelConfig
 from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag, check_completion_matches_tag
-from app.models.llm.constants import CompletionType
+from app.models.llm.constants import DEFAULT_TEXT_MODELS, CompletionType
 from app.models.llm.constants import Provider as ProviderEnum
 from app.models.llm.request import CompletionConfig, ConfigBlob, KaapiLLMParams
 from app.models.model_config import (
@@ -215,8 +215,7 @@ def _validate_model_or_raise(
     model_config is the source of truth — all providers/types validated.
     Native configs are exempt (they forward raw params to the provider).
 
-    # As of now - this whole validation is liberal
-    # change this if we want to be more strict about unsupported models/providers or missing model configs.
+    Strict for OpenAI (unknown or deactivated model raises); other providers only warn.
     """
 
     # Proxy forwards the request to the client's own LLM endpoint — no model
@@ -244,6 +243,15 @@ def _validate_model_or_raise(
         provider=provider,  # type: ignore[arg-type]
         model_name=model_name,
     )
+    if model_row is None and provider == ProviderEnum.OPENAI.value:
+        default_model = DEFAULT_TEXT_MODELS[ProviderEnum.OPENAI.value]
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Model '{model_name}' is not supported for provider='{provider}'. "
+                f"Try the default model '{default_model}'."
+            ),
+        )
     if model_row is None:
         logger.warning(
             f"[_validate_model_or_raise] Model '{model_name}' not found for provider='{provider}'."

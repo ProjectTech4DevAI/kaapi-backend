@@ -1,18 +1,19 @@
-"""deactivate OpenAI models with announced shutdowns
+"""deactivate deprecated OpenAI models
 
-Revision ID: 094
-Revises: 093
+Revision ID: 095
+Revises: 094
 Create Date: 2026-11-30 00:00:00.000000
 
-OpenAI has shut down gpt-4.1-nano (Oct 23, 2026) and announced shutdowns for the rest
-(Dec 11, 2026 to Apr 1, 2027): https://developers.openai.com/api/docs/deprecations
+OpenAI has shut down gpt-4.1-nano (Oct 23, 2026) and announced shutdowns for most of the
+rest (Dec 11, 2026 to Apr 1, 2027): https://developers.openai.com/api/docs/deprecations
+gpt-5.2 and the gpt-5.4 family are dropped from the exposed list in favour of newer models.
 Rows are deactivated, not deleted, so existing configs and llm_call history keep resolving.
 """
 
 from alembic import op
 
-revision = "094"
-down_revision = "093"
+revision = "095"
+down_revision = "094"
 branch_labels = None
 depends_on = None
 
@@ -26,7 +27,11 @@ DEPRECATED_OPENAI_MODELS = (
     "gpt-5-mini",
     "gpt-5-nano",
     "gpt-5.1",
+    "gpt-5.2",
+    "gpt-5.4",
+    "gpt-5.4-mini",
     "gpt-5.4-nano",
+    "gpt-5.4-pro",
 )
 
 

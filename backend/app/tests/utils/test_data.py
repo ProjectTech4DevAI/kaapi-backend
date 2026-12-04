@@ -297,7 +297,7 @@ def create_test_config(
                     provider="openai",
                     type="text",
                     params={
-                        "model": "gpt-4o",
+                        "model": "gpt-6-luna",
                         "temperature": 0.7,
                     },
                 )
