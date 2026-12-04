@@ -29,7 +29,6 @@ from app.api.routes import (
     openai_conversation,
     organization,
     project,
-    responses,
     threads,
     user_project,
     users,
@@ -75,7 +74,6 @@ api_router.include_router(onboarding.router)
 api_router.include_router(openai_conversation.router)
 api_router.include_router(organization.router)
 api_router.include_router(project.router)
-api_router.include_router(responses.router)
 api_router.include_router(threads.router)
 api_router.include_router(user_project.router)
 api_router.include_router(users.router)

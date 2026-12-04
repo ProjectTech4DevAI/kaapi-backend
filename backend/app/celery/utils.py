@@ -91,23 +91,6 @@ def start_guardrails_job(
     return task_id
 
 
-def start_response_job(
-    project_id: int, job_id: str, trace_id: str = "N/A", **kwargs
-) -> str:
-    from app.celery.tasks.job_execution import run_response_job
-
-    task_id = run_response_job.apply_async(
-        kwargs={
-            "project_id": project_id,
-            "job_id": job_id,
-            "trace_id": trace_id,
-            **kwargs,
-        }
-    ).id
-    logger.info(f"[start_response_job] Started job {job_id} with Celery task {task_id}")
-    return task_id
-
-
 def start_doctransform_job(
     project_id: int, job_id: str, trace_id: str = "N/A", **kwargs
 ) -> str:
