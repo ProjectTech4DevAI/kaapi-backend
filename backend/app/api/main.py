@@ -26,7 +26,6 @@ from app.api.routes import (
     model_config,
     model_evaluation,
     onboarding,
-    openai_conversation,
     organization,
     project,
     threads,
@@ -71,7 +70,6 @@ api_router.include_router(login.router)
 api_router.include_router(model_config.router)
 api_router.include_router(model_evaluation.router)
 api_router.include_router(onboarding.router)
-api_router.include_router(openai_conversation.router)
 api_router.include_router(organization.router)
 api_router.include_router(project.router)
 api_router.include_router(threads.router)

@@ -118,7 +118,7 @@ def hard_delete_organization(
 ) -> list[int]:
     """
     Permanently delete an organization and everything owned by it — projects,
-    collections, documents, credentials, assistants, fine-tunings, conversations,
+    collections, documents, credentials, assistants, fine-tunings,
     and user-project mappings all cascade away. This cannot be undone.
 
     User *accounts* are still never deleted (a user may belong to other orgs):
