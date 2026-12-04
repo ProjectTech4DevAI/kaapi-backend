@@ -25,7 +25,6 @@ from app.crud.evaluations import (
     resolve_evaluation_config,
     run_fast_evaluation,
 )
-from app.crud.evaluations.batch import fetch_dataset_items
 from app.crud.evaluations.core import update_evaluation_run
 from app.crud.evaluations.dataset import (
     DATASET_META_DUPLICATION_FACTOR,
@@ -33,6 +32,7 @@ from app.crud.evaluations.dataset import (
     download_csv_from_object_store,
 )
 from app.crud.evaluations.fast import run_response_chunk
+from app.crud.evaluations.langfuse import fetch_dataset_items
 from app.crud.evaluations.score import DEFAULT_CATEGORY
 from app.models.evaluation import (
     EvaluationDataset,

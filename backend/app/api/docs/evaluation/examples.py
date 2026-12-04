@@ -1,22 +1,6 @@
-"""Request-body examples for the Evaluation routes (v1 and v2).
-
-
-"""
+"""Request-body examples for the v2 Evaluation routes."""
 
 from app.api.openapi_docs import Examples
-
-EVALUATION_CREATE_EXAMPLES: Examples = {
-    "fast": (
-        "Start a fast evaluation run",
-        {
-            "dataset_id": 42,
-            "experiment_name": "faq-bot-gpt-4o-baseline",
-            "config_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-            "config_version": 1,
-            "run_mode": "fast",
-        },
-    ),
-}
 
 EVALUATION_V2_CREATE_EXAMPLES: Examples = {
     "judged": (

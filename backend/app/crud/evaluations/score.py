@@ -44,8 +44,8 @@ GROUND_TRUTH_SCORE_NAME: str = "Adherence to Ground Truth"
 PROMPT_SCORE_NAME: str = "Adherence to Prompt"
 KNOWLEDGE_BASE_SCORE_NAME: str = "Adherence to Knowledge Base"
 # Reasons an item cannot be scored, recorded in EvaluationRun.unscoreable.
-# MISSING_TRACE_ID appears only in build_embedding_jsonl's internal skipped list;
-# EMBEDDING_FAILED is v1-only (cosine), since v2 judged runs never embed.
+# MISSING_TRACE_ID was only produced by the removed text-batch pipeline and
+# EMBEDDING_FAILED is v1-only (cosine); both are kept to read historical runs.
 UNSCOREABLE_EMPTY_OUTPUT: str = "empty_output"
 UNSCOREABLE_EMPTY_GROUND_TRUTH: str = "empty_ground_truth"
 UNSCOREABLE_EMBEDDING_FAILED: str = "embedding_failed"

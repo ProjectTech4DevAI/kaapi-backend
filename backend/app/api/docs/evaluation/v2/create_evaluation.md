@@ -1,8 +1,7 @@
-Start a v2 evaluation run. Replicates the v1 `POST /api/v1/evaluations` request
-body with Kaapi's native LLM-as-Judge built in — v1 is left unchanged.
+Start a v2 evaluation run, with Kaapi's native LLM-as-Judge built in. This
+replaces the removed v1 `POST /api/v1/evaluations`.
 
-v2 runs are **always fast** and always judged (there is no `run_mode`; batch is
-deferred to a later phase). Every scoreable row is automatically judged (no opt-in
+v2 runs are **always fast** and always judged (there is no `run_mode`). Every scoreable row is automatically judged (no opt-in
 flag) by one combined LLM-judge call scoring each applicable metric on an integer 0–5 scale with
 reasoning: **Adherence to Ground Truth** (answer conveys the same correct
 information as the golden answer), **Adherence to Prompt** (answer obeys the

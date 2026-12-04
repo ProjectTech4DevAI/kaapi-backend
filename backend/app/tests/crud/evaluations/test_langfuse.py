@@ -5,9 +5,9 @@ import pytest
 
 from app.crud.evaluations.langfuse import (
     create_langfuse_dataset_run,
+    fetch_dataset_items,
     fetch_trace_scores_from_langfuse,
     update_traces_with_cosine_scores,
-    upload_dataset_to_langfuse,
 )
 
 
@@ -510,233 +510,6 @@ class TestUpdateTracesWithCosineScores:
         mock_langfuse.flush.assert_called_once()
 
 
-class TestUploadDatasetToLangfuse:
-    """Test uploading datasets to Langfuse from pre-parsed items."""
-
-    @pytest.fixture
-    def valid_items(self) -> Any:
-        """Valid parsed items."""
-        return [
-            {"question": "What is 2+2?", "answer": "4"},
-            {"question": "What is the capital of France?", "answer": "Paris"},
-            {"question": "Who wrote Romeo and Juliet?", "answer": "Shakespeare"},
-        ]
-
-    def test_upload_dataset_to_langfuse_success(self, valid_items):
-        """Test successful upload with duplication."""
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        langfuse_id, total_items = upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=valid_items,
-            dataset_name="test_dataset",
-            duplication_factor=5,
-        )
-
-        assert langfuse_id == "dataset_123"
-        assert total_items == 15
-
-        mock_langfuse.create_dataset.assert_called_once_with(name="test_dataset")
-
-        assert mock_langfuse.create_dataset_item.call_count == 15
-
-        assert mock_langfuse.flush.call_count == 1
-
-    def test_upload_dataset_to_langfuse_duplication_metadata(self, valid_items):
-        """Test that duplication metadata is included."""
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=valid_items,
-            dataset_name="test_dataset",
-            duplication_factor=3,
-        )
-
-        calls = mock_langfuse.create_dataset_item.call_args_list
-
-        duplicate_numbers = []
-        for call_args in calls:
-            metadata = call_args.kwargs.get("metadata", {})
-            duplicate_numbers.append(metadata.get("duplicate_number"))
-            assert metadata.get("duplication_factor") == 3
-
-        assert duplicate_numbers.count(1) == 3
-        assert duplicate_numbers.count(2) == 3
-        assert duplicate_numbers.count(3) == 3
-
-    def test_upload_dataset_to_langfuse_question_id_in_metadata(self, valid_items):
-        """Test that question_id is included in metadata as integer."""
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=valid_items,
-            dataset_name="test_dataset",
-            duplication_factor=1,
-        )
-
-        calls = mock_langfuse.create_dataset_item.call_args_list
-        assert len(calls) == 3
-
-        question_ids = []
-        for call_args in calls:
-            metadata = call_args.kwargs.get("metadata", {})
-            assert "question_id" in metadata
-            assert metadata["question_id"] is not None
-            # Verify it's an integer (1-based index)
-            assert isinstance(metadata["question_id"], int)
-            question_ids.append(metadata["question_id"])
-
-        # Verify sequential IDs starting from 1
-        assert sorted(question_ids) == [1, 2, 3]
-
-    def test_upload_dataset_to_langfuse_same_question_id_for_duplicates(
-        self, valid_items
-    ):
-        """Test that all duplicates of the same question share the same question_id."""
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=valid_items,
-            dataset_name="test_dataset",
-            duplication_factor=3,
-        )
-
-        calls = mock_langfuse.create_dataset_item.call_args_list
-        assert len(calls) == 9  # 3 items * 3 duplicates
-
-        # Group calls by original_question
-        question_ids_by_question: dict[str, set[int]] = {}
-        for call_args in calls:
-            metadata = call_args.kwargs.get("metadata", {})
-            original_question = metadata.get("original_question")
-            question_id = metadata.get("question_id")
-
-            # Verify question_id is an integer
-            assert isinstance(question_id, int)
-
-            if original_question not in question_ids_by_question:
-                question_ids_by_question[original_question] = set()
-            question_ids_by_question[original_question].add(question_id)
-
-        # Verify each question has exactly one unique question_id across all duplicates
-        for question, question_ids in question_ids_by_question.items():
-            assert (
-                len(question_ids) == 1
-            ), f"Question '{question}' has multiple question_ids: {question_ids}"
-
-        # Verify different questions have different question_ids (1, 2, 3)
-        all_unique_ids: set[int] = set()
-        for qid_set in question_ids_by_question.values():
-            all_unique_ids.update(qid_set)
-        assert all_unique_ids == {1, 2, 3}  # 3 unique questions = IDs 1, 2, 3
-
-    def test_upload_dataset_to_langfuse_empty_items(self) -> None:
-        """Test with empty items list."""
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        langfuse_id, total_items = upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=[],
-            dataset_name="test_dataset",
-            duplication_factor=1,
-        )
-
-        assert langfuse_id == "dataset_123"
-        assert total_items == 0
-        mock_langfuse.create_dataset_item.assert_not_called()
-        assert mock_langfuse.flush.call_count == 1
-
-    def test_upload_dataset_to_langfuse_single_duplication(self, valid_items):
-        """Test upload with duplication factor of 1."""
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        langfuse_id, total_items = upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=valid_items,
-            dataset_name="test_dataset",
-            duplication_factor=1,
-        )
-
-        assert total_items == 3
-        assert mock_langfuse.create_dataset_item.call_count == 3
-        assert mock_langfuse.flush.call_count == 1
-
-    def test_upload_dataset_to_langfuse_item_creation_error(self, valid_items):
-        """Test that item creation errors are logged but don't stop processing."""
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        mock_langfuse.create_dataset_item.side_effect = [
-            None,
-            Exception("API error"),
-            None,
-        ]
-
-        langfuse_id, total_items = upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=valid_items,
-            dataset_name="test_dataset",
-            duplication_factor=1,
-        )
-
-        assert total_items == 2
-        assert mock_langfuse.create_dataset_item.call_count == 3
-
-    def test_upload_dataset_writes_category_only_when_item_has_it(self) -> None:
-        """`category` is optional: items without it must not produce a Langfuse
-        metadata `category` field, while items that have it must.
-
-        This is what keeps the no-category-column upload path clean end-to-end.
-        """
-        items = [
-            {"question": "q1", "answer": "a1"},  # no category
-            {"question": "q2", "answer": "a2", "category": "Health"},
-        ]
-        mock_langfuse = MagicMock()
-        mock_dataset = MagicMock()
-        mock_dataset.id = "dataset_123"
-        mock_langfuse.create_dataset.return_value = mock_dataset
-
-        upload_dataset_to_langfuse(
-            langfuse=mock_langfuse,
-            items=items,
-            dataset_name="test_dataset",
-            duplication_factor=1,
-        )
-
-        calls = mock_langfuse.create_dataset_item.call_args_list
-        assert len(calls) == 2
-
-        metadatas_by_question = {
-            call.kwargs["input"]["question"]: call.kwargs["metadata"] for call in calls
-        }
-        assert "category" not in metadatas_by_question["q1"]
-        assert metadatas_by_question["q2"]["category"] == "Health"
-
-
 class TestFetchTraceScoresFromLangfuse:
     """Test fetching trace scores from Langfuse."""
 
@@ -1188,3 +961,42 @@ class TestFetchTraceScoresFromLangfuse:
         assert len(result["traces"]) == 2
         assert result["traces"][0]["question_id"] == 123
         assert result["traces"][1]["question_id"] == "abc-456"
+
+
+class TestFetchDatasetItems:
+    """Reads items of legacy Langfuse-backed datasets for fast runs."""
+
+    def test_fetch_dataset_items_maps_fields(self) -> None:
+        item = MagicMock()
+        item.id = "item_1"
+        item.input = {"question": "Q?"}
+        item.expected_output = {"answer": "A"}
+        item.metadata = {"question_id": 1}
+        langfuse = MagicMock()
+        langfuse.get_dataset.return_value = MagicMock(items=[item])
+
+        items = fetch_dataset_items(langfuse=langfuse, dataset_name="ds")
+
+        langfuse.get_dataset.assert_called_once_with("ds")
+        assert items == [
+            {
+                "id": "item_1",
+                "input": {"question": "Q?"},
+                "expected_output": {"answer": "A"},
+                "metadata": {"question_id": 1},
+            }
+        ]
+
+    def test_fetch_dataset_items_missing_dataset_raises(self) -> None:
+        langfuse = MagicMock()
+        langfuse.get_dataset.side_effect = Exception("404")
+
+        with pytest.raises(ValueError, match="not found"):
+            fetch_dataset_items(langfuse=langfuse, dataset_name="ds")
+
+    def test_fetch_dataset_items_empty_dataset_raises(self) -> None:
+        langfuse = MagicMock()
+        langfuse.get_dataset.return_value = MagicMock(items=[])
+
+        with pytest.raises(ValueError, match="is empty"):
+            fetch_dataset_items(langfuse=langfuse, dataset_name="ds")

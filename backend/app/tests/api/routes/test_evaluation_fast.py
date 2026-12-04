@@ -283,7 +283,7 @@ class _FakeSessionCtx:
         return False
 
 
-# Route validation: POST /evaluations with run_mode=fast (FR-1..FR-5, FR-15)
+# Route validation: POST /api/v2/evaluations (FR-1..FR-5, FR-15)
 
 
 @pytest.fixture
@@ -309,7 +309,7 @@ def _patch_dispatch() -> Iterator[MagicMock]:
 
 
 class TestFastEvaluationRoute:
-    """End-to-end validation on POST /evaluations with run_mode='fast'."""
+    """End-to-end validation on POST /api/v2/evaluations (always fast)."""
 
     def test_fr4_accepts_eligible_request_and_dispatches(
         self,
@@ -324,13 +324,12 @@ class TestFastEvaluationRoute:
         config = _make_text_openai_config(db, user_api_key.project_id)
 
         resp = client.post(
-            "/api/v1/evaluations",
+            f"{settings.API_V2_STR}/evaluations",
             json={
                 "experiment_name": "fr4-fast-run",
                 "dataset_id": dataset.id,
                 "config_id": str(config.id),
                 "config_version": 1,
-                "run_mode": "fast",
             },
             headers=user_api_key_header,
         )
@@ -363,13 +362,12 @@ class TestFastEvaluationRoute:
         config = _make_text_openai_config(db, user_api_key.project_id)
 
         resp = client.post(
-            "/api/v1/evaluations",
+            f"{settings.API_V2_STR}/evaluations",
             json={
                 "experiment_name": "fr2-fast-run",
                 "dataset_id": dataset.id,
                 "config_id": str(config.id),
                 "config_version": 1,
-                "run_mode": "fast",
             },
             headers=user_api_key_header,
         )
@@ -396,16 +394,19 @@ class TestFastEvaluationRoute:
             "dataset_id": dataset.id,
             "config_id": str(config.id),
             "config_version": 1,
-            "run_mode": "fast",
         }
 
         first = client.post(
-            "/api/v1/evaluations", json=payload, headers=user_api_key_header
+            f"{settings.API_V2_STR}/evaluations",
+            json=payload,
+            headers=user_api_key_header,
         )
         assert first.status_code == 200, first.text
 
         second = client.post(
-            "/api/v1/evaluations", json=payload, headers=user_api_key_header
+            f"{settings.API_V2_STR}/evaluations",
+            json=payload,
+            headers=user_api_key_header,
         )
         assert second.status_code == 409
         assert "run_name_already_exists" in _api_error(second.json())

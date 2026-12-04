@@ -1,10 +1,8 @@
 """Tests for the async prompt-improvement feature (callback-URL / webhook flow).
 
-The endpoint is:
-  - POST /evaluations/{id}/improve-prompt → 202 + a job handle
-    (LLMJobImmediatePublic). Requires a JSON body {"callback_url": "https://..."}.
-    The result is delivered to callback_url once the worker finishes — there is
-    no GET poll route anymore.
+The endpoint (POST /api/v2/evaluations/{id}/improve-prompt) is covered in
+test_improve_prompt_v2.py; the v1 route was removed. This module covers:
+  - start_prompt_improvement_job → creates the Job and enqueues the worker.
   - execute_prompt_improvement → the Celery worker entrypoint that does the
     Anthropic round-trip, mints the new config_version, and fires send_callback
     on every exit (SUCCESS, timeout, generic failure, redelivery no-op).
@@ -14,11 +12,8 @@ HTTP boundaries mocked (patched as bound in the service module):
 - get_cloud_storage / load_json_from_object_store (traces)
 - start_prompt_improvement (the Celery enqueue helper) — never touch a broker
 - send_callback + get_webhook_secret — never make real outbound HTTP
-- validate_callback_url at the route call site — real DNS is avoided for the
-  happy/domain paths; the SSRF-rejection tests use the real validator with
-  literal hosts that resolve without network.
 - Session (the worker opens its own Session(engine); we redirect it at the
-  transactional db fixture, matching the doctransformer worker tests)
+  transactional db fixture)
 
 DB is real (transactional db fixture; rolls back after each test).
 """
@@ -62,8 +57,6 @@ from app.tests.utils.test_data import create_test_evaluation_dataset
 from app.tests.utils.utils import random_lower_string
 
 _SERVICE = "app.services.evaluations.prompt_improvement"
-_ROUTE_VALIDATE = "app.api.routes.evaluations.evaluation.validate_callback_url"
-POST_URL = "/api/v1/evaluations/{evaluation_id}/improve-prompt"
 # The deleted GET poll route — any method here must now miss all routes.
 OLD_POLL_URL = "/api/v1/evaluations/{evaluation_id}/improve-prompt/{job_id}"
 
@@ -424,83 +417,8 @@ class TestValidateImprovePrompt:
         assert "source_config_unavailable" in exc.value.detail
 
 
-class TestStartJobRoute:
-    """POST → 202 + job handle; enqueue behavior and fast-fail without enqueue."""
-
-    def test_returns_202_with_job_handle_and_persists_job(
-        self,
-        client: Any,
-        headers: dict[str, str],
-        db: Session,
-        auth: TestAuthContext,
-        completed_run: EvaluationRun,
-    ) -> None:
-        with patch(_ROUTE_VALIDATE), patch(
-            f"{_SERVICE}.start_prompt_improvement", return_value="task-1"
-        ) as enqueue:
-            resp = client.post(
-                POST_URL.format(evaluation_id=completed_run.id),
-                headers=headers,
-                json={"callback_url": _CALLBACK_URL},
-            )
-
-        assert resp.status_code == 202, resp.text
-        body = resp.json()["data"]
-        assert body["status"] == JobStatus.PENDING.value
-        job_id = body["job_id"]
-
-        job = JobCrud(session=db).get(job_id=job_id, project_id=auth.project_id)
-        assert job is not None
-        assert job.job_type == JobType.PROMPT_IMPROVEMENT
-
-        enqueue.assert_called_once()
-        kwargs = enqueue.call_args.kwargs
-        assert kwargs["project_id"] == auth.project_id
-        assert kwargs["job_id"] == job_id
-        assert kwargs["organization_id"] == auth.organization_id
-        assert kwargs["evaluation_id"] == completed_run.id
-        assert kwargs["callback_url"] == _CALLBACK_URL
-
-    def test_missing_callback_url_returns_422(
-        self,
-        client: Any,
-        headers: dict[str, str],
-        completed_run: EvaluationRun,
-    ) -> None:
-        with patch(f"{_SERVICE}.start_prompt_improvement") as enqueue:
-            resp = client.post(
-                POST_URL.format(evaluation_id=completed_run.id),
-                headers=headers,
-                json={},
-            )
-        assert resp.status_code == 422, resp.text
-        enqueue.assert_not_called()
-
-    @pytest.mark.parametrize(
-        "callback_url",
-        [
-            "http://example.com/callback",  # non-HTTPS scheme
-            "https://10.0.0.1/callback",  # RFC 1918 private IP
-            "https://127.0.0.1/callback",  # loopback
-        ],
-    )
-    def test_invalid_callback_url_rejected_by_ssrf_guard(
-        self,
-        callback_url: str,
-        client: Any,
-        headers: dict[str, str],
-        completed_run: EvaluationRun,
-    ) -> None:
-        # Real validate_callback_url runs; literal hosts resolve without DNS.
-        with patch(f"{_SERVICE}.start_prompt_improvement") as enqueue:
-            resp = client.post(
-                POST_URL.format(evaluation_id=completed_run.id),
-                headers=headers,
-                json={"callback_url": callback_url},
-            )
-        assert resp.status_code == 422, resp.text
-        assert "invalid_callback_url" in resp.json()["error"], resp.text
-        enqueue.assert_not_called()
+class TestStartJob:
+    """Service-level enqueue behavior; the route is covered in test_improve_prompt_v2."""
 
     def test_enqueue_failure_marks_job_failed_and_raises_500(
         self,
@@ -530,61 +448,6 @@ class TestStartJobRoute:
         ).one()
         assert job.status == JobStatus.FAILED
         assert job.error_message is not None
-
-    @pytest.mark.parametrize(
-        "make_run_kwargs,expected_status,error_token",
-        [
-            (None, 404, "evaluation_not_found"),
-            ({"status": "pending"}, 409, "evaluation_not_completed"),
-            ({"score_trace_url": None}, 422, "traces_not_available"),
-        ],
-    )
-    def test_fast_validation_error_does_not_enqueue(
-        self,
-        make_run_kwargs: dict | None,
-        expected_status: int,
-        error_token: str,
-        client: Any,
-        headers: dict[str, str],
-        db: Session,
-        auth: TestAuthContext,
-        dataset: EvaluationDataset,
-        config_with_instructions: Any,
-        anthropic_creds: None,
-    ) -> None:
-        if make_run_kwargs is None:
-            evaluation_id = 9999999
-        else:
-            run = _make_completed_run(
-                db=db,
-                config_id=config_with_instructions.id,
-                config_version=1,
-                organization_id=auth.organization_id,
-                project_id=auth.project_id,
-                dataset_id=dataset.id,
-                **make_run_kwargs,
-            )
-            evaluation_id = run.id
-
-        with patch(_ROUTE_VALIDATE), patch(
-            f"{_SERVICE}.start_prompt_improvement"
-        ) as enqueue:
-            resp = client.post(
-                POST_URL.format(evaluation_id=evaluation_id),
-                headers=headers,
-                json={"callback_url": _CALLBACK_URL},
-            )
-
-        assert resp.status_code == expected_status, resp.text
-        assert error_token in resp.json()["error"], resp.text
-        enqueue.assert_not_called()
-
-        no_job = db.exec(
-            select(Job)
-            .where(Job.project_id == auth.project_id)
-            .where(Job.job_type == JobType.PROMPT_IMPROVEMENT)
-        ).first()
-        assert no_job is None
 
 
 class TestExecuteWorker:
