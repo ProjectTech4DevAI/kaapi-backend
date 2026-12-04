@@ -1,5 +1,5 @@
 """
-Local conftest for LangfuseTracer unit tests.
+Local conftest for Langfuse helper unit tests.
 
 These tests don't require database access, so we override the session-scoped
 seed_baseline fixture to skip database seeding.
