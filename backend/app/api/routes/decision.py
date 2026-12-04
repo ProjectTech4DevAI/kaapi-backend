@@ -46,7 +46,7 @@ def decision_callback_notification(body: APIResponse[DecisionCallResponse]):
 
 
 @router.post(
-    "/decision/call",
+    "/decisions/call",
     description=load_description("llm/decision_call.md"),
     response_model=APIResponse[LLMJobImmediatePublic],
     callbacks=decision_callback_router.routes,
@@ -104,7 +104,7 @@ def decision_call(
 
 
 @router.get(
-    "/decision/call/{job_id}",
+    "/decisions/call/{job_id}",
     description=load_description("llm/get_decision_call.md"),
     response_model=APIResponse[DecisionJobPublic],
     dependencies=[Depends(require_permission(Permission.REQUIRE_PROJECT))],

@@ -151,7 +151,7 @@ class DecisionCallResponse(LLMCallResponse):
 
 
 class DecisionJobPublic(LLMJobPublic):
-    """Poll response of GET /decision/call/{job_id}."""
+    """Poll response of GET /decisions/call/{job_id}."""
 
     llm_response: (  # pyright: ignore[reportIncompatibleVariableOverride]
         DecisionCallResponse | None

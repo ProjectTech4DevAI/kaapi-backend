@@ -45,7 +45,7 @@ CONFIG_CREATE_EXAMPLES: Examples = {
         },
     ),
     "decision_classification": (
-        "Create a Decision config for /decision/call (tag DECISION)",
+        "Create a Decision config for /decisions/call (tag DECISION)",
         {
             "name": "classroom-photo-classifier",
             "description": "Classifies school activity photos",

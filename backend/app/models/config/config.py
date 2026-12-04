@@ -153,7 +153,7 @@ class ConfigCreate(ConfigBase):
         default=ConfigTag.DEFAULT,
         description=(
             "Optional tag for classifying this config. Omit to store 'default'; "
-            "set 'ASSESSMENT' for assessment use or 'DECISION' for /decision/call."
+            "set 'ASSESSMENT' for assessment use or 'DECISION' for /decisions/call."
         ),
     )
     config_blob: ConfigBlob | SkipJsonSchema[AssessmentConfigBlob] = Field(
