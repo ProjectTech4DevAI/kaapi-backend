@@ -3,13 +3,12 @@
 `POST {API_V2_STR}/evaluations/datasets` — the three-metric SRD's Langfuse-free
 upload (docs/srd-three-metric-evaluation-verdict.md, FR-19/FR-20):
 
-- FR-19: 200, row created with null langfuse id, CSV stored in S3, Langfuse never
-  called.
+- FR-19: 200, row created with null langfuse id, CSV stored in S3.
 - FR-20: response + persisted metadata carry the original/total item counts and
   the stored duplication factor.
 
-Object storage and Langfuse are the external boundaries and are mocked; the
-dataset row lands in the real (transactional) DB.
+Object storage is the external boundary and is mocked; the dataset row lands in
+the real (transactional) DB.
 """
 
 import io
@@ -52,8 +51,6 @@ class TestUploadDatasetV2Route:
                 f"{_DATASET}.upload_csv_to_object_store",
                 return_value="s3://bucket/datasets/v2.csv",
             ) as mock_upload,
-            patch(f"{_DATASET}.get_langfuse_client") as mock_langfuse_client,
-            patch(f"{_DATASET}.upload_dataset_to_langfuse") as mock_langfuse_upload,
         ):
             resp = client.post(
                 V2_DATASETS,
@@ -71,8 +68,6 @@ class TestUploadDatasetV2Route:
         assert body["object_store_url"] == "s3://bucket/datasets/v2.csv"
 
         mock_upload.assert_called_once()
-        mock_langfuse_client.assert_not_called()
-        mock_langfuse_upload.assert_not_called()
 
         persisted = db.get(EvaluationDataset, body["dataset_id"])
         assert persisted is not None
@@ -96,8 +91,6 @@ class TestUploadDatasetV2Route:
                 f"{_DATASET}.upload_csv_to_object_store",
                 return_value="s3://bucket/datasets/v2.csv",
             ),
-            patch(f"{_DATASET}.get_langfuse_client"),
-            patch(f"{_DATASET}.upload_dataset_to_langfuse"),
         ):
             resp = client.post(
                 V2_DATASETS,
@@ -117,11 +110,10 @@ class TestUploadDatasetV2Route:
         client: TestClient,
         user_api_key_header: dict[str, str],
     ) -> None:
-        """FR-19: with no Langfuse fallback, a failed S3 store is a 500."""
+        """FR-19: S3 is the only copy of the items, so a failed store is a 500."""
         with (
             patch(f"{_DATASET}.get_cloud_storage", return_value=MagicMock()),
             patch(f"{_DATASET}.upload_csv_to_object_store", return_value=None),
-            patch(f"{_DATASET}.get_langfuse_client"),
         ):
             resp = client.post(
                 V2_DATASETS,
@@ -170,3 +162,96 @@ class TestUploadDatasetV2Route:
         )
 
         assert resp.status_code == 422
+
+    def test_upload_persists_description(
+        self,
+        client: TestClient,
+        user_api_key_header: dict[str, str],
+        db: Session,
+    ) -> None:
+        with (
+            patch(f"{_DATASET}.get_cloud_storage", return_value=MagicMock()),
+            patch(
+                f"{_DATASET}.upload_csv_to_object_store",
+                return_value="s3://bucket/datasets/v2.csv",
+            ),
+        ):
+            resp = client.post(
+                V2_DATASETS,
+                files={"file": _csv_upload()},
+                data={
+                    "dataset_name": f"v2-desc-{random_lower_string()}",
+                    "description": "Golden FAQ set",
+                },
+                headers=user_api_key_header,
+            )
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()["data"]
+        assert body["description"] == "Golden FAQ set"
+        persisted = db.get(EvaluationDataset, body["dataset_id"])
+        assert persisted is not None
+        assert persisted.description == "Golden FAQ set"
+
+    def test_upload_skips_rows_missing_question_or_answer(
+        self,
+        client: TestClient,
+        user_api_key_header: dict[str, str],
+    ) -> None:
+        csv_text = (
+            "question,answer\n"
+            '"Who is the strongest sorcerer?","Satoru Gojo"\n'
+            '"","4"\n'
+            '"Who wrote Romeo and Juliet?",""\n'
+            '"Valid question","Valid answer"\n'
+        )
+        with (
+            patch(f"{_DATASET}.get_cloud_storage", return_value=MagicMock()),
+            patch(
+                f"{_DATASET}.upload_csv_to_object_store",
+                return_value="s3://bucket/datasets/v2.csv",
+            ),
+        ):
+            resp = client.post(
+                V2_DATASETS,
+                files={
+                    "file": (
+                        "dataset.csv",
+                        io.BytesIO(csv_text.encode("utf-8")),
+                        "text/csv",
+                    )
+                },
+                data={
+                    "dataset_name": f"v2-empty-rows-{random_lower_string()}",
+                    "duplication_factor": 2,
+                },
+                headers=user_api_key_header,
+            )
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()["data"]
+        assert body["original_items"] == 2
+        assert body["total_items"] == 4
+
+    def test_upload_missing_required_columns_rejected(
+        self,
+        client: TestClient,
+        user_api_key_header: dict[str, str],
+    ) -> None:
+        csv_text = 'query,response\n"Who is the strongest sorcerer?","Satoru Gojo"\n'
+        resp = client.post(
+            V2_DATASETS,
+            files={
+                "file": (
+                    "dataset.csv",
+                    io.BytesIO(csv_text.encode("utf-8")),
+                    "text/csv",
+                )
+            },
+            data={"dataset_name": f"v2-badcols-{random_lower_string()}"},
+            headers=user_api_key_header,
+        )
+
+        assert resp.status_code == 422
+        error = str(resp.json()).lower()
+        assert "question" in error or "answer" in error

@@ -56,7 +56,6 @@ async def upload_dataset_v2_route(
         duplication_factor=duplication_factor,
         organization_id=auth_context.organization_.id,
         project_id=auth_context.project_.id,
-        use_langfuse=False,
     )
 
     return APIResponse.success_response(data=_dataset_to_response(dataset))

@@ -9,7 +9,6 @@ from app.core.cloud import get_cloud_storage
 from app.crud.evaluations import (
     create_evaluation_dataset,
     upload_csv_to_object_store,
-    upload_dataset_to_langfuse,
 )
 from app.crud.evaluations.dataset import (
     DATASET_META_DUPLICATION_FACTOR,
@@ -21,7 +20,6 @@ from app.services.evaluations.validators import (
     parse_csv_items,
     sanitize_dataset_name,
 )
-from app.utils import get_langfuse_client
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +32,6 @@ def upload_dataset(
     duplication_factor: int,
     organization_id: int,
     project_id: int,
-    use_langfuse: bool = True,
 ) -> EvaluationDataset:
     """
     Orchestrate dataset upload workflow.
@@ -43,8 +40,7 @@ def upload_dataset(
     1. Sanitize dataset name
     2. Parse and validate CSV
     3. Upload to object store
-    4. Upload to Langfuse
-    5. Store metadata in database
+    4. Store metadata in database
 
     Args:
         session: Database session
@@ -54,10 +50,6 @@ def upload_dataset(
         duplication_factor: Number of times to duplicate each item
         organization_id: Organization ID
         project_id: Project ID
-        use_langfuse: v1 default. False is the v2 Langfuse-free upload: the items
-            are duplicated at run time rather than physically, so only the original
-            CSV is stored and the object-store upload becomes mandatory (it is the
-            only copy of the data, with no Langfuse fallback).
 
     Returns:
         Created EvaluationDataset record
@@ -65,7 +57,7 @@ def upload_dataset(
     Raises:
         HTTPException: If upload fails at any step
     """
-    # Step 1: Sanitize dataset name for Langfuse compatibility
+    # Step 1: Sanitize dataset name
     original_name = dataset_name
     try:
         dataset_name = sanitize_dataset_name(dataset_name)
@@ -93,69 +85,31 @@ def upload_dataset(
         f"total_with_duplication={total_items_count}"
     )
 
-    # Step 3: Upload to object store. Best-effort when Langfuse also holds the items
-    # (v1); the sole copy, so mandatory, when it doesn't (v2).
-    object_store_url = None
+    # Step 3: Upload to object store. Mandatory: the CSV is the only copy of the
+    # items, which are duplicated at run time rather than physically.
     try:
         storage = get_cloud_storage(session=session, project_id=project_id)
         object_store_url = upload_csv_to_object_store(
             storage=storage, csv_content=csv_content, dataset_name=dataset_name
         )
-        if object_store_url:
-            logger.info(
-                f"[upload_dataset] Successfully uploaded CSV to object store | {object_store_url}"
-            )
-        else:
-            logger.info(
-                "[upload_dataset] Object store upload returned None | "
-                "continuing without object store storage"
-            )
     except Exception as e:
-        logger.warning(
-            f"[upload_dataset] Failed to upload CSV to object store "
-            f"(continuing without object store) | {e}",
+        logger.error(
+            f"[upload_dataset] Failed to upload CSV to object store | {e}",
             exc_info=True,
         )
         object_store_url = None
 
-    if not use_langfuse and not object_store_url:
+    if not object_store_url:
         raise HTTPException(
             status_code=500,
             detail="Failed to store dataset CSV in object store",
         )
 
-    # Step 4: Upload to Langfuse
-    langfuse_dataset_id = None
-    if use_langfuse:
-        try:
-            langfuse = get_langfuse_client(
-                session=session,
-                org_id=organization_id,
-                project_id=project_id,
-            )
+    logger.info(
+        f"[upload_dataset] Successfully uploaded CSV to object store | {object_store_url}"
+    )
 
-            langfuse_dataset_id, _ = upload_dataset_to_langfuse(
-                langfuse=langfuse,
-                items=original_items,
-                dataset_name=dataset_name,
-                duplication_factor=duplication_factor,
-            )
-
-            logger.info(
-                f"[upload_dataset] Successfully uploaded dataset to Langfuse | "
-                f"dataset={dataset_name} | id={langfuse_dataset_id}"
-            )
-
-        except Exception as e:
-            logger.error(
-                f"[upload_dataset] Failed to upload dataset to Langfuse | {e}",
-                exc_info=True,
-            )
-            raise HTTPException(
-                status_code=500, detail=f"Failed to upload dataset to Langfuse: {e}"
-            )
-
-    # Step 5: Store metadata in database
+    # Step 4: Store metadata in database
     metadata = {
         DATASET_META_ORIGINAL_ITEMS: original_items_count,
         DATASET_META_TOTAL_ITEMS: total_items_count,
@@ -168,7 +122,6 @@ def upload_dataset(
         description=description,
         dataset_metadata=metadata,
         object_store_url=object_store_url,
-        langfuse_dataset_id=langfuse_dataset_id,
         organization_id=organization_id,
         project_id=project_id,
     )

@@ -482,10 +482,26 @@ class TestV2Route:
         assert "traces_not_available" in resp.json()["error"], resp.text
         enqueue.assert_not_called()
 
+    def test_missing_callback_url_returns_422(
+        self,
+        client: Any,
+        headers: dict[str, str],
+        judge_run: EvaluationRun,
+    ) -> None:
+        with patch(f"{_SERVICE}.start_prompt_improvement") as enqueue:
+            resp = client.post(
+                POST_URL.format(evaluation_id=judge_run.id),
+                headers=headers,
+                json={},
+            )
+        assert resp.status_code == 422, resp.text
+        enqueue.assert_not_called()
+
     @pytest.mark.parametrize(
         "callback_url",
         [
             "http://example.com/callback",  # non-HTTPS scheme
+            "https://10.0.0.1/callback",  # RFC 1918 private IP
             "https://127.0.0.1/callback",  # loopback (SSRF)
         ],
     )

@@ -162,23 +162,6 @@ def run_delete_collection_job(
     )
 
 
-@celery_app.task(bind=True, queue="default", priority=2)
-@gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "run_evaluation_batch_submission")
-def run_evaluation_batch_submission(
-    self, project_id: int, job_id: str, trace_id: str, **kwargs
-):
-    from app.services.evaluations.batch_job import execute_evaluation_batch_submission
-
-    _set_trace(trace_id)
-    return execute_evaluation_batch_submission(
-        project_id=project_id,
-        job_id=job_id,
-        task_id=current_task.request.id,
-        task_instance=self,
-        **kwargs,
-    )
-
-
 # Priority 6: user-blocking interactive prompt iteration in the
 # evaluation domain, above default batch work but below core LLM call/chain jobs.
 @celery_app.task(bind=True, queue="default", priority=6)

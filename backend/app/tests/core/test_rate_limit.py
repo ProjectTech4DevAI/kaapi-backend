@@ -238,11 +238,3 @@ class TestV2EvaluationRoutesRateLimit:
         for _ in range(settings.EVAL_RATE_LIMIT_PER_MINUTE + 1):
             resp = client.post(V2_ITERATIONS_URL, headers=user_api_key_header, json={})
             assert resp.status_code == 422
-
-    def test_v1_evaluation_is_not_rate_limited(
-        self, client: TestClient, user_api_key_header: dict[str, str]
-    ) -> None:
-        url = f"{settings.API_V1_STR}/evaluations"
-        for _ in range(settings.EVAL_RATE_LIMIT_PER_MINUTE + 1):
-            resp = client.post(url, headers=user_api_key_header, json={})
-            assert resp.status_code == 422

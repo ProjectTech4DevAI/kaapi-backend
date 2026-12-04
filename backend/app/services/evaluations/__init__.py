@@ -1,10 +1,7 @@
 """Evaluation services."""
 
 from app.services.evaluations.dataset import upload_dataset
-from app.services.evaluations.evaluation import (
-    get_evaluation_with_scores,
-    validate_and_start_batch_evaluation,
-)
+from app.services.evaluations.evaluation import get_evaluation_with_scores
 from app.services.evaluations.fast import (
     execute_fast_evaluation_aggregate,
     execute_fast_evaluation_chunk,

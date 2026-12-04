@@ -1,7 +1,7 @@
-"""v2 prompt-improvement trigger — consumes three-metric judge results.
+"""Prompt-improvement trigger — consumes three-metric judge results.
 
-Mirrors the v1 improve-prompt route but requires a judged (v2) run and returns a
-typed prompt recommendation. The v1 route is left unchanged.
+Requires a judged (v2) run and returns a typed prompt recommendation; the v1
+improve-prompt route was removed.
 """
 
 import logging

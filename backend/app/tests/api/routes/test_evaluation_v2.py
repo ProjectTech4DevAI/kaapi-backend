@@ -357,34 +357,27 @@ class TestV2DuplicationFactorOverride:
         assert run.total_items == 15
 
 
-class TestV1TriggerUnchanged:
-    def test_v1_fast_run_is_not_a_judge_run(
-        self,
-        client: TestClient,
-        user_api_key_header: dict[str, str],
-        db: Session,
-        user_api_key: TestAuthContext,
-        _patch_dispatch,
-    ):
-        """FR-18: the v1 trigger produces a cosine-only run — never a judged one."""
-        dataset = _make_dataset(db=db, user_api_key=user_api_key)
-        config = _make_text_config(db, user_api_key.project_id)
+class TestV1WriteRoutesRemoved:
+    """v2 superseded the v1 write routes; only v1 reads/deletes remain."""
 
+    @pytest.mark.parametrize(
+        "path",
+        ["/evaluations", "/evaluations/datasets"],
+    )
+    def test_v1_post_is_not_allowed(
+        self, client: TestClient, user_api_key_header: dict[str, str], path: str
+    ) -> None:
         resp = client.post(
-            f"{settings.API_V1_STR}/evaluations",
-            json={
-                "experiment_name": f"v1-plain-{random_lower_string()}",
-                "dataset_id": dataset.id,
-                "config_id": str(config.id),
-                "config_version": 1,
-                "run_mode": "fast",
-            },
+            f"{settings.API_V1_STR}{path}", json={}, headers=user_api_key_header
+        )
+        assert resp.status_code == 405
+
+    def test_v1_improve_prompt_is_gone(
+        self, client: TestClient, user_api_key_header: dict[str, str]
+    ) -> None:
+        resp = client.post(
+            f"{settings.API_V1_STR}/evaluations/1/improve-prompt",
+            json={"callback_url": "https://example.com/hook"},
             headers=user_api_key_header,
         )
-
-        assert resp.status_code == 200, resp.text
-        body = resp.json()["data"]
-        assert not body["is_judge_run"]
-        run = db.get(EvaluationRun, body["id"])
-        assert not run.is_judge_run
-        assert run.run_mode == "fast"
+        assert resp.status_code == 404
