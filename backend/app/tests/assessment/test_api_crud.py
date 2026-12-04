@@ -24,6 +24,7 @@ from app.models.job import Job, JobType
 from app.tests.utils.auth import get_user_test_auth_context
 from app.tests.utils.test_data import create_test_config
 from app.tests.utils.utils import random_lower_string
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def _config(db, project_id):
@@ -34,7 +35,7 @@ def _config(db, project_id):
                 "provider": "openai",
                 "type": "text",
                 "params": {
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "submission": "assess {a}",
                 },
             },
@@ -82,7 +83,7 @@ class TestApiCrudRoundTrip:
             "counters": {},
             "gate_passed": [True],
             "provider": "openai",
-            "model": "gpt-4o",
+            "model": OPENAI_DEFAULT_MODEL,
             "input_schema": None,
             "callback_url": "https://hook/cb",
             "request_metadata": None,
@@ -234,7 +235,10 @@ class TestPreFilterValidators:
         flt = TopicRelevanceFilter.model_validate(
             {
                 "provider": "openai",
-                "params": {"model": "gpt-4o", "instructions": "Is this on topic?"},
+                "params": {
+                    "model": OPENAI_DEFAULT_MODEL,
+                    "instructions": "Is this on topic?",
+                },
                 "stop_on_fail": True,
             }
         )
@@ -244,7 +248,7 @@ class TestPreFilterValidators:
     def test_missing_instructions_rejected(self) -> None:
         with pytest.raises(ValidationError):
             TopicRelevanceFilter.model_validate(
-                {"provider": "openai", "params": {"model": "gpt-4o"}}
+                {"provider": "openai", "params": {"model": OPENAI_DEFAULT_MODEL}}
             )
 
     def test_empty_instructions_rejected(self) -> None:
@@ -252,7 +256,7 @@ class TestPreFilterValidators:
             TopicRelevanceFilter.model_validate(
                 {
                     "provider": "openai",
-                    "params": {"model": "gpt-4o", "instructions": ""},
+                    "params": {"model": OPENAI_DEFAULT_MODEL, "instructions": ""},
                 }
             )
 
@@ -276,7 +280,7 @@ class TestPreFilterValidators:
             {
                 "provider": "openai",
                 "params": {
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "instructions": "on topic?",
                     "temperature": 0.7,
                 },
@@ -288,7 +292,7 @@ class TestPreFilterValidators:
 
 def _assessment_params(*, input_schema: dict | None = None, **extra) -> dict:
     params = {
-        "model": "gpt-4o",
+        "model": OPENAI_DEFAULT_MODEL,
         "submission": "Assess this submission.",
     }
     params.update(extra)
@@ -328,7 +332,10 @@ class TestInputSchemaValidators:
                     "assessment": {
                         "provider": "openai",
                         "type": "text",
-                        "params": {"model": "gpt-4o", "submission": "assess it"},
+                        "params": {
+                            "model": OPENAI_DEFAULT_MODEL,
+                            "submission": "assess it",
+                        },
                     }
                 }
             )
@@ -341,7 +348,10 @@ class TestInputSchemaValidators:
                     "assessment": {
                         "provider": "openai",
                         "type": "text",
-                        "params": {"model": "gpt-4o", "submission": "assess it"},
+                        "params": {
+                            "model": OPENAI_DEFAULT_MODEL,
+                            "submission": "assess it",
+                        },
                     },
                 }
             )
@@ -354,7 +364,10 @@ class TestInputSchemaValidators:
                     "assessment": {
                         "provider": "openai",
                         "type": "text",
-                        "params": {"model": "gpt-4o", "submission": "assess it"},
+                        "params": {
+                            "model": OPENAI_DEFAULT_MODEL,
+                            "submission": "assess it",
+                        },
                     },
                 }
             )
@@ -378,7 +391,7 @@ def _blob_with_submissions(
     topic_submission: str | None = None,
 ) -> dict:
     params: dict = {
-        "model": "gpt-4o",
+        "model": OPENAI_DEFAULT_MODEL,
         "submission": submission,
     }
     blob: dict = {
@@ -390,7 +403,7 @@ def _blob_with_submissions(
             "topic_relevance": {
                 "provider": "openai",
                 "params": {
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "instructions": "on topic?",
                     "submission": topic_submission,
                 },
@@ -485,7 +498,7 @@ class TestSubmissionPlaceholderValidator:
                     "assessment": {
                         "provider": "openai",
                         "type": "text",
-                        "params": {"model": "gpt-4o"},
+                        "params": {"model": OPENAI_DEFAULT_MODEL},
                     },
                 }
             )
@@ -498,14 +511,17 @@ class TestSubmissionPlaceholderValidator:
                     "provider": "openai",
                     "type": "text",
                     "params": {
-                        "model": "gpt-4o",
+                        "model": OPENAI_DEFAULT_MODEL,
                         "submission": "assess {a}",
                     },
                 },
                 "pre_filters": {
                     "topic_relevance": {
                         "provider": "openai",
-                        "params": {"model": "gpt-4o", "instructions": "on topic?"},
+                        "params": {
+                            "model": OPENAI_DEFAULT_MODEL,
+                            "instructions": "on topic?",
+                        },
                         "stop_on_fail": True,
                     }
                 },

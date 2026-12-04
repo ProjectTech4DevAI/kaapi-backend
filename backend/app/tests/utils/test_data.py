@@ -37,6 +37,7 @@ from app.models import (
 )
 from app.models.config.config import ConfigTag
 from app.models.llm import NativeCompletionConfig, build_kaapi_completion_config
+from app.models.llm.constants import DEFAULT_TEXT_MODELS
 from app.tests.utils.user import create_random_user
 from app.tests.utils.utils import (
     generate_random_string,
@@ -44,6 +45,9 @@ from app.tests.utils.utils import (
     get_project,
     random_lower_string,
 )
+
+# Tracks the production default so tests follow it when it changes.
+OPENAI_DEFAULT_MODEL = DEFAULT_TEXT_MODELS["openai"]
 
 
 def create_test_organization(db: Session) -> Organization:
@@ -297,7 +301,7 @@ def create_test_config(
                     provider="openai",
                     type="text",
                     params={
-                        "model": "gpt-6-luna",
+                        "model": OPENAI_DEFAULT_MODEL,
                         "temperature": 0.7,
                     },
                 )
@@ -343,7 +347,7 @@ DECISION_NOUL_CHOICES = {
 
 def build_decision_config_blob(
     provider: str = "openai",
-    model: str = "gpt-6-luna",
+    model: str = OPENAI_DEFAULT_MODEL,
     decision_type: str = "classification",
     choices: dict[str, str] | None = None,
 ) -> ConfigBlob:
@@ -442,7 +446,7 @@ def create_test_version(
                         type=config_type,
                         params={
                             "model": completion_config.get("params", {}).get(
-                                "model", "gpt-4o"
+                                "model", OPENAI_DEFAULT_MODEL
                             ),
                             "temperature": 0.8,
                         },

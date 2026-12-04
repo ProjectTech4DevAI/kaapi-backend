@@ -23,6 +23,7 @@ from app.models.config.config import ConfigTag
 from app.tests.utils.auth import get_user_test_auth_context
 from app.tests.utils.test_data import create_test_config
 from app.tests.utils.utils import random_lower_string
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 _ASSESSMENT_BLOB = AssessmentConfigBlob.model_validate(
     {
@@ -30,7 +31,7 @@ _ASSESSMENT_BLOB = AssessmentConfigBlob.model_validate(
         "assessment": {
             "provider": "openai",
             "type": "text",
-            "params": {"model": "gpt-4o", "submission": "assess {a}"},
+            "params": {"model": OPENAI_DEFAULT_MODEL, "submission": "assess {a}"},
         },
     }
 )

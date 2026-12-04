@@ -24,6 +24,7 @@ from app.services.assessment.api import submission
 from app.tests.utils.auth import get_user_test_auth_context
 from app.tests.utils.test_data import create_test_config
 from app.tests.utils.utils import random_lower_string
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 _OPEN_ROWS = "app.services.assessment.api.submission.open_uploaded_rows"
 
@@ -43,7 +44,7 @@ def _assessment_config(
     project_id,
     *,
     provider="openai",
-    model="gpt-4o",
+    model=OPENAI_DEFAULT_MODEL,
     input_schema=None,
     pre_filter_only=False,
 ):
@@ -196,7 +197,7 @@ class TestSubmit:
         bag = execution.execution
         assert [step["stage"] for step in bag["pipeline"]] == ["topic_relevance"]
         assert bag["stage"] == "topic_relevance"
-        assert bag["model"] == "gpt-4o"
+        assert bag["model"] == OPENAI_DEFAULT_MODEL
 
     def test_immediate_dispatch_keeps_trace_propagation(self, db) -> None:
         auth = get_user_test_auth_context(db)

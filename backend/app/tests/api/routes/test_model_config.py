@@ -3,6 +3,7 @@ import uuid
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def _payload(model_name: str | None = None, **overrides) -> dict:
@@ -84,14 +85,14 @@ def test_list_models_invalid_limit(
 
 def test_get_model(client: TestClient, superuser_token_headers: dict[str, str]) -> None:
     response = client.get(
-        f"{settings.API_V1_STR}/models/openai/gpt-6-luna",
+        f"{settings.API_V1_STR}/models/openai/{OPENAI_DEFAULT_MODEL}",
         headers=superuser_token_headers,
     )
 
     assert response.status_code == 200
     model = response.json()["data"]
     assert model["provider"] == "openai"
-    assert model["model_name"] == "gpt-6-luna"
+    assert model["model_name"] == OPENAI_DEFAULT_MODEL
 
 
 def test_get_model_not_found(

@@ -46,6 +46,7 @@ from app.services.llm.chain.sts import DEFAULT_LLM_EFFORT
 from app.services.llm.chain.utils import DEFAULT_LLM_INSTRUCTIONS
 from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 URL = "/api/v1/llm/chain/sts"
 
@@ -222,7 +223,7 @@ class TestInlineSteps:
         pid = user_api_key.project_id
         refs = [
             _stored(db, pid, "stt", "google", DEFAULT_STT_MODEL),
-            _stored(db, pid, "text", "openai", "gpt-4o"),
+            _stored(db, pid, "text", "openai", OPENAI_DEFAULT_MODEL),
             _stored(db, pid, "tts", "google", DEFAULT_TTS_MODEL),
         ]
         config = SpeechToSpeechConfig(
@@ -241,7 +242,9 @@ class TestInlineSteps:
     def test_stored_step_with_wrong_type_rejected(
         self, db, client, headers, audio_input, mock_start, user_api_key
     ):
-        text_ref = _stored(db, user_api_key.project_id, "text", "openai", "gpt-4o")
+        text_ref = _stored(
+            db, user_api_key.project_id, "text", "openai", OPENAI_DEFAULT_MODEL
+        )
         config = SpeechToSpeechConfig(stt=STTStepConfig(**text_ref))
         response = _post(client, headers, _request(audio_input, config=config))
 
@@ -326,7 +329,9 @@ class TestConversation:
     def test_conversation_with_stored_openai_config_accepted(
         self, db, client, headers, audio_input, mock_start, user_api_key
     ):
-        ref = _stored(db, user_api_key.project_id, "text", "openai", "gpt-4o")
+        ref = _stored(
+            db, user_api_key.project_id, "text", "openai", OPENAI_DEFAULT_MODEL
+        )
         config = SpeechToSpeechConfig(
             llm=LLMStepConfig(**ref, conversation=ConversationConfig(id="conv_123"))
         )
