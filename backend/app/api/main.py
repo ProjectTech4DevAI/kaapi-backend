@@ -11,6 +11,7 @@ from app.api.routes import (
     config,
     credentials,
     cron,
+    decision,
     doc_transformation_job,
     documents,
     evaluations,
@@ -55,6 +56,7 @@ api_router.include_router(collections.router)
 api_router.include_router(config.router)
 api_router.include_router(credentials.router)
 api_router.include_router(cron.router)
+api_router.include_router(decision.router)
 api_router.include_router(doc_transformation_job.router)
 api_router.include_router(documents.router)
 api_router.include_router(duplicate_detection.router)

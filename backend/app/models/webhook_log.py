@@ -22,6 +22,7 @@ class WebhookResourceTypeEnum(StrEnum):
     ASSESSMENT = "ASSESSMENT"
     DUPLICATE_DETECTION = "DUPLICATE_DETECTION"
     CHATBOT_SESSION = "CHATBOT_SESSION"
+    DECISION = "DECISION"
 
 
 class WebhookDeliveryStatusEnum(StrEnum):

@@ -19,6 +19,16 @@ from opentelemetry import trace
 from sqlmodel import Session
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from app.core.telemetry.constants import (
+    CALLBACK_STATUS,
+    CALLBACK_URL,
+    CORRELATION_ID,
+    GEN_AI_PROVIDER_NAME,
+    GEN_AI_REQUEST_MODEL,
+    JOB_ID,
+    TENANT_ORG_ID,
+    TENANT_PROJECT_ID,
+)
 from app.celery.utils import start_llm_chain_job, start_llm_job
 from app.core.db import engine
 from app.core.providers import Provider
@@ -34,7 +44,7 @@ from app.core.telemetry import (
     record_llm_call_started,
     suppress_http_instrumentation,
 )
-from app.crud.config import ConfigVersionCrud
+from app.crud.config import ConfigCrud, ConfigVersionCrud
 from app.crud.credentials import get_provider_credential
 from app.crud.project import is_tracing_enabled
 from app.crud.model_config import validate_blob_model_or_raise
@@ -60,6 +70,7 @@ from app.models.llm.request import (
     ChainStatus,
     ConfigBlob,
     ImageInput,
+    KaapiDecisionCompletionConfig,
     KaapiSTTCompletionConfig,
     KaapiTextCompletionConfig,
     KaapiTTSCompletionConfig,
@@ -72,7 +83,8 @@ from app.models.llm.request import (
 )
 from app.core.cloud.storage import get_cloud_storage
 from app.core.storage_utils import upload_audio_bytes_to_s3
-from app.models.llm.constants import LlmAudioKindEnum
+from app.models.config.config import ConfigTag
+from app.models.llm.constants import CompletionType, LlmAudioKindEnum, language_name
 from app.models.llm.response import (
     AudioOutput,
     LLMCallResponse,
@@ -86,7 +98,7 @@ from app.services.llm.mappers import (
     resolve_default_audio_provider,
     transform_kaapi_config_to_native,
 )
-from app.services.llm.providers.registry import get_llm_provider
+from app.services.llm.providers.registry import LLMProvider, get_llm_provider
 from app.utils import (
     APIResponse,
     download_audio_bytes,
@@ -112,17 +124,17 @@ def _set_traceability_attributes(
     task_id: str | None = None,
 ) -> None:
     if job_id is not None:
-        span.set_attribute("llm.job_id", str(job_id))
+        span.set_attribute(JOB_ID, str(job_id))
     if llm_call_id is not None:
         span.set_attribute("llm.call_id", str(llm_call_id))
     if chain_id is not None:
         span.set_attribute("llm.chain_id", str(chain_id))
     if trace_id is not None:
-        span.set_attribute("kaapi.trace_id", trace_id)
+        span.set_attribute(CORRELATION_ID, trace_id)
     if project_id is not None:
-        span.set_attribute("kaapi.project_id", project_id)
+        span.set_attribute(TENANT_PROJECT_ID, str(project_id))
     if organization_id is not None:
-        span.set_attribute("kaapi.organization_id", organization_id)
+        span.set_attribute(TENANT_ORG_ID, str(organization_id))
     if task_id is not None:
         span.set_attribute("celery.task_id", task_id)
 
@@ -149,10 +161,54 @@ def _execute_provider_call(
         return decorated(completion_config, query, **kwargs)
 
 
+def check_config_tag_or_raise(
+    db: Session, config: LLMCallConfig, project_id: int, tag: ConfigTag
+) -> None:
+    """Each endpoint runs only its own configs: /llm/call DEFAULT, /decision/call DECISION.
+    Checked before the job is created so a mismatch is a 422, not a failed job."""
+    if config.id is not None and config.version is not None:
+        stored = ConfigCrud(session=db, project_id=project_id).exists_or_raise(
+            config.id
+        )
+        if stored.tag != tag:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Config '{config.id}' has tag '{stored.tag.value}'; this endpoint "
+                    f"runs only '{tag.value}' configs."
+                ),
+            )
+        if tag == ConfigTag.DECISION:
+            ConfigVersionCrud(
+                session=db, config_id=config.id, project_id=project_id
+            ).exists_or_raise(config.version)
+        return
+
+    if config.blob is None:
+        return
+    is_decision = config.blob.completion.type == CompletionType.DECISION
+    if is_decision != (tag == ConfigTag.DECISION):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "A decision config blob runs only on /decision/call."
+                if is_decision
+                else "/decision/call runs only decision config blobs."
+            ),
+        )
+
+
 def start_job(
-    db: Session, request: LLMCallRequest, project_id: int, organization_id: int
+    db: Session,
+    request: LLMCallRequest,
+    project_id: int,
+    organization_id: int,
+    job_type: JobType = JobType.LLM_API,
+    resource_type: WebhookResourceTypeEnum = WebhookResourceTypeEnum.LLM_CALL,
+    config_tag: ConfigTag = ConfigTag.DEFAULT,
 ) -> UUID:
-    """Create an LLM job and schedule Celery task."""
+    """Create an LLM job and schedule Celery task; /decision/call passes its own job, webhook and config types."""
+    check_config_tag_or_raise(db, request.config, project_id, config_tag)
     if not request.config.is_stored_config and request.config.blob:
         validate_blob_model_or_raise(db, request.config.blob)
 
@@ -160,7 +216,7 @@ def start_job(
         tag="llm-call",
         lifecycle="llm.call.start_job",
         project_id=project_id,
-        organization_id=organization_id,
+        org_id=organization_id,
     ), tracer.start_as_current_span("llm.start_job") as span:
         trace_id = correlation_id.get() or "N/A"
         _set_traceability_attributes(
@@ -172,7 +228,7 @@ def start_job(
 
         job_crud = JobCrud(session=db)
         job = job_crud.create(
-            job_type=JobType.LLM_API, trace_id=trace_id, project_id=project_id
+            job_type=job_type, trace_id=trace_id, project_id=project_id
         )
         _set_traceability_attributes(span, job_id=job.id)
 
@@ -180,6 +236,11 @@ def start_job(
             f"[start_job] Created job | job_id={job.id}, status={job.status}, project_id={project_id}"
         )
 
+        task_kwargs = (
+            {}
+            if resource_type == WebhookResourceTypeEnum.LLM_CALL
+            else {"resource_type": resource_type.value}
+        )
         try:
             task_id = start_llm_job(
                 project_id=project_id,
@@ -187,6 +248,7 @@ def start_job(
                 trace_id=trace_id,
                 request_data=request.model_dump(mode="json"),
                 organization_id=organization_id,
+                **task_kwargs,
             )
         except Exception as e:
             span.record_exception(e)
@@ -228,7 +290,7 @@ def start_chain_job(
         lifecycle="llm.chain.start_job",
         job_id=job.id,
         project_id=project_id,
-        organization_id=organization_id,
+        org_id=organization_id,
     ), tracer.start_as_current_span("llm.chain.start_job") as span:
         _set_traceability_attributes(
             span,
@@ -307,8 +369,8 @@ def handle_job_error(
     if callback_url:
         webhook_secret = get_webhook_secret(project_id, organization_id)
         with tracer.start_as_current_span("llm.send_callback") as cb_span:
-            cb_span.set_attribute("callback.url", callback_url)
-            cb_span.set_attribute("callback.status", "failure")
+            cb_span.set_attribute(CALLBACK_URL, callback_url)
+            cb_span.set_attribute(CALLBACK_STATUS, "failure")
             _set_traceability_attributes(
                 cb_span,
                 job_id=job_id,
@@ -589,6 +651,49 @@ def _substitute_detected_language_marker(
                 f"[_substitute_detected_language_marker] No language detected, falling back "
                 f"to {DETECTED_LANGUAGE_FALLBACK} for TTS | job_id={job_id}"
             )
+
+
+def _apply_reply_language(
+    config_blob: ConfigBlob, reply_language: str, job_id: UUID
+) -> ConfigBlob:
+    """Tell a text step to reply in `reply_language`, or use it as an unset TTS language."""
+    completion = config_blob.completion
+    line = f"Always reply in {language_name(reply_language)}, in its native script."
+    if isinstance(completion, KaapiTextCompletionConfig):
+        existing = completion.params.instructions
+        instructions = f"{existing}\n\n{line}" if existing else line
+        params = completion.params.model_copy(update={"instructions": instructions})
+    elif (
+        isinstance(completion, NativeCompletionConfig)
+        and completion.type == CompletionType.TEXT
+    ):
+        # Anthropic's Messages API takes the system prompt as `system`; the other native text APIs read `instructions`.
+        key = (
+            "system"
+            if completion.provider == LLMProvider.ANTHROPIC_NATIVE
+            else "instructions"
+        )
+        existing = completion.params.get(key)
+        if isinstance(existing, list):
+            # Anthropic also accepts `system` as a list of content blocks.
+            value = [*existing, {"type": "text", "text": line}]
+        else:
+            value = f"{existing}\n\n{line}" if existing else line
+        params = {**completion.params, key: value}
+    elif (
+        isinstance(completion, KaapiTTSCompletionConfig)
+        and completion.params.language is None
+    ):
+        params = completion.params.model_copy(update={"language": reply_language})
+    else:
+        return config_blob
+    logger.info(
+        f"[_apply_reply_language] Applying reply language {reply_language} to "
+        f"{completion.type} step | job_id={job_id}"
+    )
+    return config_blob.model_copy(
+        update={"completion": completion.model_copy(update={"params": params})}
+    )
 
 
 _LLM_OPERATION = "chat"
@@ -966,7 +1071,7 @@ def _execute_proxy_call(
     proxy_data: dict | None = None
 
     with ctx.span("llm.proxy.execute") as proxy_span:
-        proxy_span.set_attribute("llm.provider", Provider.PROXY.value)
+        proxy_span.set_attribute(GEN_AI_PROVIDER_NAME, Provider.PROXY.value)
         proxy_span.set_attribute("llm.proxy.url", client_llm_url)
 
         try:
@@ -1062,6 +1167,7 @@ def _to_native_config(
             KaapiTextCompletionConfig,
             KaapiSTTCompletionConfig,
             KaapiTTSCompletionConfig,
+            KaapiDecisionCompletionConfig,
         ),
     ):
         completion_config, warnings = transform_kaapi_config_to_native(
@@ -1226,6 +1332,7 @@ def execute_llm_call(
     include_guardrail_metadata: bool = False,
     chain_id: UUID | None = None,
     detected_language: str | None = None,
+    reply_language: str | None = None,
     record_call: bool = True,
 ) -> BlockResult:
     """Execute a single LLM call. Shared by /llm/call and /llm/chain.
@@ -1234,6 +1341,8 @@ def execute_llm_call(
 
     Args:
         detected_language: Language code detected by STT (used to replace {{detected}} marker in TTS)
+        reply_language: BCP-47 tag the reply should be in; appended as an instruction to
+            text configs and used as the TTS language when none is set
         record_call: When False the call is not production traffic — no `LlmCall`
             row is written, no AI spans are emitted and no LLM metrics are
             recorded. Used by evaluation runs.
@@ -1252,6 +1361,8 @@ def execute_llm_call(
             config_blob, error = _load_config_blob(session, config, ctx)
             if error:
                 return BlockResult(error=error)
+            if reply_language and config_blob is not None:
+                config_blob = _apply_reply_language(config_blob, reply_language, job_id)
 
             original_input_value = (
                 query.input.content.value
@@ -1303,10 +1414,10 @@ def execute_llm_call(
 
             with ctx.span("llm.create_call_record") as create_span:
                 create_span.set_attribute(
-                    "llm.provider", str(completion_config.provider)
+                    GEN_AI_PROVIDER_NAME, str(completion_config.provider)
                 )
                 if model_name:
-                    create_span.set_attribute("llm.request.model", model_name)
+                    create_span.set_attribute(GEN_AI_REQUEST_MODEL, model_name)
                 try:
                     _create_call_record(
                         session,
@@ -1359,7 +1470,7 @@ def execute_llm_call(
         with ctx.span(ai_span_name) as ai_span:
             ai_span.set_attribute("sentry.op", "gen_ai.chat")
             if completion_type:
-                ai_span.set_attribute("completion_type", completion_type)
+                ai_span.set_attribute("llm.completion_type", completion_type)
             set_gen_ai_request_attributes(
                 ai_span,
                 provider=provider_name,
@@ -1375,14 +1486,16 @@ def execute_llm_call(
                     resolved_input_context(query.input) as resolved_input,
                     ctx.span("llm.provider.execute") as provider_span,
                 ):
-                    provider_span.set_attribute("llm.provider", provider_name)
+                    provider_span.set_attribute(GEN_AI_PROVIDER_NAME, provider_name)
                     provider_span.set_attribute(
                         "llm.operation.name", "provider.execute"
                     )
                     if completion_type:
-                        provider_span.set_attribute("completion_type", completion_type)
+                        provider_span.set_attribute(
+                            "llm.completion_type", completion_type
+                        )
                     if model_name:
-                        provider_span.set_attribute("llm.request.model", model_name)
+                        provider_span.set_attribute(GEN_AI_REQUEST_MODEL, model_name)
                     # real blocking network call to referenced provider
                     response, error = _execute_provider_call(
                         func=provider_instance.execute,
@@ -1472,12 +1585,16 @@ def execute_job(
     job_id: str,
     task_id: str,
     task_instance,
+    resource_type: str = WebhookResourceTypeEnum.LLM_CALL.value,
 ) -> dict:
     """Celery task to process an LLM request asynchronously.
+
+    Also runs /decision/call jobs; `resource_type` labels their webhooks DECISION.
 
     Returns:
         dict: Serialized APIResponse[LLMCallResponse] on success, APIResponse[None] on failure
     """
+    webhook_resource_type = WebhookResourceTypeEnum(resource_type)
     request = LLMCallRequest(**request_data)
     # Input guardrails merge into request.request_metadata in place; keep the client's copy for webhook_log.
     client_request_metadata = copy.deepcopy(request.request_metadata)
@@ -1490,7 +1607,7 @@ def execute_job(
         job_id=job_uuid,
         task_id=task_id,
         project_id=project_id,
-        organization_id=organization_id,
+        org_id=organization_id,
     ):
         _set_traceability_attributes(
             trace.get_current_span(),
@@ -1559,8 +1676,8 @@ def execute_job(
                 if callback_url_str:
                     webhook_secret = get_webhook_secret(project_id, organization_id)
                     with tracer.start_as_current_span("llm.send_callback") as cb_span:
-                        cb_span.set_attribute("callback.url", callback_url_str)
-                        cb_span.set_attribute("callback.status", "success")
+                        cb_span.set_attribute(CALLBACK_URL, callback_url_str)
+                        cb_span.set_attribute(CALLBACK_STATUS, "success")
                         _set_traceability_attributes(
                             cb_span,
                             job_id=job_uuid,
@@ -1573,7 +1690,7 @@ def execute_job(
                             callback_url=callback_url_str,
                             data=callback_response.model_dump(),
                             webhook_secret=webhook_secret,
-                            resource_type=WebhookResourceTypeEnum.LLM_CALL,
+                            resource_type=webhook_resource_type,
                             resource_id=str(job_uuid),
                             project_id=project_id,
                             organization_id=organization_id,
@@ -1601,6 +1718,7 @@ def execute_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 request_metadata=client_request_metadata,
+                resource_type=webhook_resource_type,
             )
 
         except (Timeout, SoftTimeLimitExceeded):
@@ -1618,6 +1736,7 @@ def execute_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 request_metadata=client_request_metadata,
+                resource_type=webhook_resource_type,
             )
             raise
 
@@ -1637,6 +1756,7 @@ def execute_job(
                 organization_id=organization_id,
                 project_id=project_id,
                 request_metadata=client_request_metadata,
+                resource_type=webhook_resource_type,
             )
         finally:
             # Ensure task spans are pushed promptly so Sentry dashboards update faster.
@@ -1674,7 +1794,7 @@ def execute_chain_job(
         job_id=job_uuid,
         task_id=task_id,
         project_id=project_id,
-        organization_id=organization_id,
+        org_id=organization_id,
         total_blocks=len(request.blocks),
     ):
         _set_traceability_attributes(
@@ -1743,6 +1863,7 @@ def execute_chain_job(
                     context=context,
                     include_provider_raw_response=block.include_provider_raw_response,
                     conversation=block.conversation,
+                    reply_language=block.reply_language,
                 )
                 for i, block in enumerate(request.blocks)
             ]

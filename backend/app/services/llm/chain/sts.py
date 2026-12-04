@@ -113,17 +113,36 @@ def _llm_params(step: LLMStepConfig | None, provider: str) -> TextLLMParams:
             instructions=DEFAULT_LLM_INSTRUCTIONS,
         )
     params = step.params or TextLLMParams()
-    if params.model is not None:
-        return params
-    # Blob validation rejects a model-less text config; AI Studio shares Google's default.
-    default_model = (
-        DEFAULT_TEXT_MODELS.get(provider) or DEFAULT_TEXT_MODELS[Provider.GOOGLE]
-    )
-    return params.model_copy(update={"model": default_model})
+    defaults: dict[str, str] = {}
+    if params.model is None:
+        # Blob validation rejects a model-less text config; AI Studio shares Google's default.
+        defaults["model"] = (
+            DEFAULT_TEXT_MODELS.get(provider) or DEFAULT_TEXT_MODELS[Provider.GOOGLE]
+        )
+    if params.instructions is None:
+        defaults["instructions"] = DEFAULT_LLM_INSTRUCTIONS
+    return params.model_copy(update=defaults) if defaults else params
+
+
+def _reply_language(
+    stt_step: STTStepConfig | None, stored_stt_blob: ConfigBlob | None
+) -> str | None:
+    if stt_step is None:
+        return None
+    if stored_stt_blob is not None:
+        # A stored blob may be native (dict params), which has no output_language.
+        language = getattr(stored_stt_blob.completion.params, "output_language", None)
+    else:
+        language = _stt_params(stt_step).output_language
+    if language in UNRESOLVED_LANGUAGES:
+        return None
+    return language
 
 
 def _tts_params(
-    step: TTSStepConfig | None, stt_step: STTStepConfig | None
+    step: TTSStepConfig | None,
+    stt_step: STTStepConfig | None,
+    reply_language: str | None,
 ) -> TTSLLMParams:
     if step is None:
         params = TTSLLMParams(
@@ -133,7 +152,8 @@ def _tts_params(
         )
     else:
         params = step.params or TTSLLMParams()
-    if params.language is not None:
+    # Left unset so execute_llm_call fills in the reply language for inline and stored TTS alike.
+    if params.language is not None or reply_language is not None:
         return params
 
     language = DETECTED_LANGUAGE_MARKER
@@ -154,13 +174,16 @@ def build_sts_chain_request(
     llm = config.llm if config else None
     tts = config.tts if config else None
 
-    _validate_stored_step_type(session, project_id, stt, CompletionType.STT, "stt")
+    stored_stt_blob = _validate_stored_step_type(
+        session, project_id, stt, CompletionType.STT, "stt"
+    )
     stored_llm_blob = _validate_stored_step_type(
         session, project_id, llm, CompletionType.TEXT, "llm"
     )
     _validate_stored_step_type(session, project_id, tts, CompletionType.TTS, "tts")
 
     conversation = llm.conversation if llm else None
+    reply_language = _reply_language(stt, stored_stt_blob)
     llm_provider = (llm.provider if llm else None) or DEFAULT_LLM_PROVIDER
     if (
         conversation is not None
@@ -200,16 +223,18 @@ def build_sts_chain_request(
         intermediate_callback=True,
         include_provider_raw_response=request.include_provider_raw_response,
         conversation=conversation,
+        reply_language=reply_language,
     )
     tts_block = ChainBlock(
         config=_call_config(
             tts,
             CompletionType.TTS,
             tts.provider if tts else None,
-            _tts_params(tts, stt),
+            _tts_params(tts, stt, reply_language),
         ),
         intermediate_callback=False,
         include_provider_raw_response=request.include_provider_raw_response,
+        reply_language=reply_language,
     )
 
     return LLMChainRequest(

@@ -156,9 +156,9 @@ class TestRecordRateLimitExceeded:
         capture.assert_called_once()
         assert capture.call_args.kwargs["level"] == "warning"
         scope.set_tag.assert_any_call("alert.type", "rate_limit_exceeded")
-        scope.set_tag.assert_any_call("tenant.organization_id", 7)
-        scope.set_tag.assert_any_call("tenant.project_id", 70)
-        scope.set_tag.assert_any_call("route_category", "evaluations")
+        scope.set_tag.assert_any_call("tenant.org_id", "7")
+        scope.set_tag.assert_any_call("tenant.project_id", "70")
+        scope.set_tag.assert_any_call("http.route_category", "evaluations")
         scope.set_extra.assert_any_call("limit_per_minute", 3)
 
     def test_noop_when_sentry_inactive(self) -> None:

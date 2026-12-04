@@ -5,9 +5,14 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from app.core.config import settings
+from app.crud.config import ConfigCrud
 from app.models.config.config import ConfigTag
 from app.tests.utils.auth import TestAuthContext
-from app.tests.utils.test_data import create_test_config, create_test_project
+from app.tests.utils.test_data import (
+    build_decision_config_blob,
+    create_test_config,
+    create_test_project,
+)
 
 
 def test_create_config_success(
@@ -615,3 +620,108 @@ def test_create_assessment_config_needs_a_stage(
         errors = response.json()["errors"]
         assert len(errors) == 1
         assert "pre_filters" in errors[0]["message"]
+
+
+def _decision_blob(provider: str = "openai", model: str = "gpt-6-luna") -> dict:
+    return build_decision_config_blob(provider=provider, model=model).model_dump(
+        mode="json"
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [("openai", "gpt-6-luna"), ("google-aistudio", "gemini-decision-1")],
+)
+def test_create_decision_config(
+    db: Session,
+    client: TestClient,
+    user_api_key: TestAuthContext,
+    provider: str,
+    model: str,
+) -> None:
+    response = client.post(
+        f"{settings.API_V1_STR}/configs",
+        headers={"X-API-KEY": user_api_key.key},
+        json={
+            "name": f"photo-classifier-{provider}",
+            "tag": "DECISION",
+            "config_blob": _decision_blob(provider, model),
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    stored = ConfigCrud(session=db, project_id=user_api_key.project_id).read_one(
+        data["id"]
+    )
+    assert stored is not None and stored.tag == ConfigTag.DECISION
+    params = data["version"]["config_blob"]["completion"]["params"]
+    assert params["decision_type"] == "classification"
+    assert set(params["choices"]) == {"watching video", "students working", "uncertain"}
+
+
+@pytest.mark.parametrize(
+    ("tag", "config_blob"),
+    [
+        (
+            "DECISION",
+            {
+                "completion": {
+                    "provider": "openai",
+                    "type": "text",
+                    "params": {"model": "gpt-4o"},
+                }
+            },
+        ),
+        ("default", None),
+    ],
+    ids=["decision_tag_with_text_blob", "default_tag_with_decision_blob"],
+)
+def test_create_config_rejects_tag_and_completion_mismatch(
+    client: TestClient,
+    user_api_key: TestAuthContext,
+    tag: str,
+    config_blob: dict | None,
+) -> None:
+    response = client.post(
+        f"{settings.API_V1_STR}/configs",
+        headers={"X-API-KEY": user_api_key.key},
+        json={
+            "name": "mismatched-config",
+            "tag": tag,
+            "config_blob": config_blob or _decision_blob(),
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_list_configs_keeps_decision_configs_out_of_default_list(
+    db: Session,
+    client: TestClient,
+    user_api_key: TestAuthContext,
+) -> None:
+    decision = create_test_config(
+        db,
+        project_id=user_api_key.project_id,
+        config_blob=build_decision_config_blob(),
+        tag=ConfigTag.DECISION,
+    )
+    default = create_test_config(db, project_id=user_api_key.project_id)
+    headers = {"X-API-KEY": user_api_key.key}
+
+    default_ids = {
+        c["id"]
+        for c in client.get(f"{settings.API_V1_STR}/configs", headers=headers).json()[
+            "data"
+        ]
+    }
+    decision_ids = {
+        c["id"]
+        for c in client.get(
+            f"{settings.API_V1_STR}/configs?tag=DECISION", headers=headers
+        ).json()["data"]
+    }
+
+    assert str(default.id) in default_ids and str(decision.id) not in default_ids
+    assert str(decision.id) in decision_ids and str(default.id) not in decision_ids

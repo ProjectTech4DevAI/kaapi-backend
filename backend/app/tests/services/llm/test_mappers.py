@@ -34,6 +34,7 @@ from app.services.llm.mappers import (
     transform_kaapi_config_to_native,
     voice_to_id,
 )
+from app.tests.utils.test_data import build_decision_config_blob
 
 
 class TestMapKaapiToOpenAIParams:
@@ -1856,3 +1857,78 @@ class TestTransformKaapiConfigToNative:
 
         assert "tools" not in result.params
         assert "include" not in result.params
+
+
+class TestDecisionMapping:
+    def test_openai_decision_config_becomes_a_questions_body(self, db: Session):
+        kaapi_config = build_decision_config_blob().completion
+
+        native, warnings = transform_kaapi_config_to_native(db, kaapi_config)
+
+        assert warnings == []
+        assert native.provider == "openai-native"
+        assert native.type == "decision"
+        assert native.params == {
+            "model": "gpt-6-luna",
+            "decision_type": "classification",
+            "questions": [
+                {
+                    "type": "choice",
+                    "name": "decision",
+                    "instructions": "Which label best describes this classroom photo?",
+                    "choices": [
+                        {
+                            "value": "watching video",
+                            "description": "Students are watching content on a screen.",
+                        },
+                        {
+                            "value": "students working",
+                            "description": "Students are doing a task themselves.",
+                        },
+                        {
+                            "value": "uncertain",
+                            "description": "Cannot tell from the photo.",
+                        },
+                    ],
+                }
+            ],
+        }
+
+    def test_gemini_decision_config_becomes_a_questions_map(self, db: Session):
+        kaapi_config = build_decision_config_blob(
+            provider="google-aistudio",
+            model="gemini-decision-1",
+            decision_type="noul",
+        ).completion
+
+        native, warnings = transform_kaapi_config_to_native(db, kaapi_config)
+
+        assert warnings == []
+        assert native.provider == "google-aistudio-native"
+        assert native.type == "decision"
+        assert native.params["model"] == "gemini-decision-1"
+        assert native.params["decision_type"] == "noul"
+        assert native.params["questions"] == {
+            "decision": {
+                "type": "choice",
+                "instructions": "Which label best describes this classroom photo?",
+                "criteria": {
+                    "yes": "At least one student is clearly visible.",
+                    "no": "No students are visible.",
+                },
+            }
+        }
+
+    def test_google_decision_config_maps_to_google_native(self, db: Session):
+        kaapi_config = build_decision_config_blob(
+            provider="google",
+            model="gemini-decision-1",
+            decision_type="noul",
+        ).completion
+
+        native, warnings = transform_kaapi_config_to_native(db, kaapi_config)
+
+        assert warnings == []
+        assert native.provider == "google-native"
+        assert native.type == "decision"
+        assert native.params["questions"]["decision"]["type"] == "choice"

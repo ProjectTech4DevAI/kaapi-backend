@@ -1,9 +1,11 @@
 import base64
+import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from google.genai import errors as genai_errors
 from google.genai._gaos.lib import compat_errors
 from google.genai.interactions import Interaction
 
@@ -962,3 +964,160 @@ class TestGoogleAIProviderErrors:
 def test_create_client_retries_thrice() -> None:
     client = GoogleAIProvider.create_client({"api_key": "test-key"})
     assert client._api_client._http_options.retry_options.attempts == 3
+
+
+class TestGoogleAIProviderDecision:
+    @pytest.fixture
+    def decision_config(self) -> NativeCompletionConfig:
+        return NativeCompletionConfig(
+            provider="google-aistudio-native",
+            type=CompletionType.DECISION,
+            params={
+                "model": "gemini-decision-1",
+                "decision_type": "noul",
+                "questions": {
+                    "decision": {
+                        "type": "choice",
+                        "instructions": "Are students visible?",
+                        "criteria": {"yes": "Visible.", "no": "Not visible."},
+                    }
+                },
+            },
+        )
+
+    def _reply(self, mock_client: MagicMock, payload: dict[str, Any] | None) -> None:
+        body = "" if payload is None else json.dumps(payload)
+        mock_client._api_client.request.return_value = MagicMock(body=body)
+
+    def test_decision_is_parsed(self, provider, mock_client, decision_config):
+        self._reply(
+            mock_client,
+            {
+                "answers": {
+                    "decision": {
+                        "choice": "yes",
+                        "confidence": 0.99,
+                        "probabilities": {"yes": 0.99, "no": 0.01},
+                    }
+                },
+                "usage": {
+                    "total_input_tokens": 1167,
+                    "total_output_tokens": 0,
+                    "total_tokens": 1167,
+                },
+            },
+        )
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert error is None
+        response = result.response
+        assert response.provider == "google-aistudio"
+        assert response.provider_response_id.startswith("google-aistudio-decision-")
+        assert response.model == "gemini-decision-1"
+        assert response.output.content.decision_type == "noul"
+        assert response.output.content.choice == "yes"
+        assert response.output.content.probabilities == {"yes": 0.99, "no": 0.01}
+        assert result.usage.input_tokens == 1167
+
+    def test_request_goes_to_decisions_with_questions(
+        self, provider, mock_client, decision_config
+    ):
+        self._reply(mock_client, {"answers": {"decision": {"choice": "no"}}})
+
+        provider.execute(
+            decision_config,
+            QueryParams(input="photo"),
+            [TextContent(value="Empty classroom.")],
+        )
+
+        method, path, body = mock_client._api_client.request.call_args.args
+        assert (method, path) == ("post", "decisions")
+        assert body["model"] == "gemini-decision-1"
+        assert body["questions"] == decision_config.params["questions"]
+        assert "decision_type" not in body
+        assert body["input"] == [{"type": "text", "text": "Empty classroom."}]
+
+    def test_google_provider_is_reported_as_google(
+        self, provider, mock_client, decision_config
+    ):
+        self._reply(
+            mock_client,
+            {"answers": {"decision": {"choice": "yes", "probabilities": {"yes": 1.0}}}},
+        )
+        config = decision_config.model_copy(update={"provider": "google-native"})
+
+        result, error = provider.execute(
+            config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert error is None
+        assert result.response.provider == "google"
+        assert result.response.provider_response_id.startswith("google-decision-")
+
+    def test_blocked_input_fails_the_call(self, provider, mock_client, decision_config):
+        self._reply(
+            mock_client,
+            {
+                "prompt_feedback": {
+                    "block_reason": "SAFETY",
+                    "block_reason_message": "Unsafe.",
+                }
+            },
+        )
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert result is None
+        assert "block_reason=SAFETY" in error
+
+    def test_missing_answer_is_not_reported_as_blocked(
+        self, provider, mock_client, decision_config
+    ):
+        self._reply(mock_client, {"answers": {}})
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert result is None
+        assert "no answer" in error
+        assert "blocked" not in error
+
+    def test_empty_response_fails_the_call(
+        self, provider, mock_client, decision_config
+    ):
+        self._reply(mock_client, None)
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert result is None
+        assert "empty" in error
+
+    def test_unknown_model_returns_the_provider_error(
+        self, provider, mock_client, decision_config
+    ):
+        mock_client._api_client.request.side_effect = genai_errors.ClientError(
+            404,
+            {
+                "error": {
+                    "code": 404,
+                    "message": "models/gemini-0 is not found",
+                    "status": "NOT_FOUND",
+                }
+            },
+        )
+
+        result, error = provider.execute(
+            decision_config, QueryParams(input="photo"), "Students in class."
+        )
+
+        assert result is None
+        assert error.startswith("[GEMINI] Resource not found (code: 404")
+        assert "gemini-0" in error

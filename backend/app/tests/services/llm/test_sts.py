@@ -196,7 +196,9 @@ class TestInlineSteps:
         )
         _post(client, headers, _request(audio_input, config=config))
 
-        assert _completions(mock_start)[1].params.model == "gpt-5.4"
+        params = _completions(mock_start)[1].params
+        assert params.model == "gpt-5.4"
+        assert params.instructions == DEFAULT_LLM_INSTRUCTIONS
 
     def test_inline_step_without_params_or_provider(
         self, client, headers, audio_input, mock_start
@@ -210,7 +212,9 @@ class TestInlineSteps:
         assert stt.provider == "sarvamai"
         assert stt.params == STTLLMParams(model=DEFAULT_SARVAM_STT_MODEL)
         assert llm.provider == "openai"
-        assert llm.params == TextLLMParams(model=DEFAULT_TEXT_MODELS["openai"])
+        assert llm.params == TextLLMParams(
+            model=DEFAULT_TEXT_MODELS["openai"], instructions=DEFAULT_LLM_INSTRUCTIONS
+        )
 
     def test_stored_steps_pass_id_and_version_only(
         self, db, client, headers, audio_input, mock_start, user_api_key
@@ -390,6 +394,77 @@ class TestTTSLanguage:
             self._tts_language(client, headers, audio_input, mock_start, config)
             == "{{detected}}"
         )
+
+
+class TestReplyLanguage:
+    def _blocks(self, client, headers, audio_input, mock_start, config):
+        response = _post(client, headers, _request(audio_input, config=config))
+        assert response.status_code == 200, response.json()
+        return _chain_request(mock_start).blocks
+
+    def test_output_language_set_on_llm_and_tts_blocks_only(
+        self, client, headers, audio_input, mock_start
+    ):
+        config = SpeechToSpeechConfig(
+            stt=STTStepConfig(params=STTLLMParams(output_language="hi-IN"))
+        )
+        stt, llm, tts = self._blocks(client, headers, audio_input, mock_start, config)
+
+        assert [b.reply_language for b in (stt, llm, tts)] == [None, "hi-IN", "hi-IN"]
+        # Left for execute_llm_call to fill from reply_language.
+        assert tts.config.blob.completion.params.language is None
+
+    def test_explicit_tts_language_kept(self, client, headers, audio_input, mock_start):
+        config = SpeechToSpeechConfig(
+            stt=STTStepConfig(params=STTLLMParams(output_language="hi-IN")),
+            tts=TTSStepConfig(params=TTSLLMParams(language="en-IN")),
+        )
+        tts = self._blocks(client, headers, audio_input, mock_start, config)[2]
+
+        assert tts.config.blob.completion.params.language == "en-IN"
+
+    def test_auto_output_language_keeps_detected_marker(
+        self, client, headers, audio_input, mock_start
+    ):
+        config = SpeechToSpeechConfig(
+            stt=STTStepConfig(params=STTLLMParams(output_language="auto"))
+        )
+        blocks = self._blocks(client, headers, audio_input, mock_start, config)
+
+        assert [b.reply_language for b in blocks] == [None, None, None]
+        assert blocks[2].config.blob.completion.params.language == "{{detected}}"
+
+    def test_output_language_beats_pinned_input_language(
+        self, client, headers, audio_input, mock_start
+    ):
+        config = SpeechToSpeechConfig(
+            stt=STTStepConfig(
+                params=STTLLMParams(input_language="ta-IN", output_language="hi-IN")
+            )
+        )
+        tts = self._blocks(client, headers, audio_input, mock_start, config)[2]
+
+        assert tts.reply_language == "hi-IN"
+        assert tts.config.blob.completion.params.language is None
+
+    def test_stored_stt_output_language(
+        self, db, client, headers, audio_input, mock_start, user_api_key
+    ):
+        stored = create_test_config(
+            db,
+            project_id=user_api_key.project_id,
+            config_blob=ConfigBlob(
+                completion=build_kaapi_completion_config(
+                    provider="sarvamai",
+                    type="stt",
+                    params={"model": "saaras:v3", "output_language": "hi-IN"},
+                )
+            ),
+        )
+        config = SpeechToSpeechConfig(stt=STTStepConfig(id=stored.id, version=1))
+        stt, llm, tts = self._blocks(client, headers, audio_input, mock_start, config)
+
+        assert [b.reply_language for b in (stt, llm, tts)] == [None, "hi-IN", "hi-IN"]
 
 
 class TestValidation:
