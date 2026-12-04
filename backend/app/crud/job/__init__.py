@@ -14,7 +14,6 @@ from app.crud.job.job import (
 )
 from app.crud.job.pending_monitor import (
     count_stale_pending_collection_jobs,
-    count_stale_pending_doc_transformation_jobs,
     count_stale_llm_pending_jobs,
 )
 
@@ -29,5 +28,4 @@ __all__ = [
     # Pending-job monitor reads
     "count_stale_llm_pending_jobs",
     "count_stale_pending_collection_jobs",
-    "count_stale_pending_doc_transformation_jobs",
 ]

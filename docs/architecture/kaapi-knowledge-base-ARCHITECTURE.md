@@ -115,7 +115,7 @@ backend/app/
 │   │       ├── base.py             BaseProvider ABC (upload_files · create · delete)
 │   │       ├── openai.py           OpenAIProvider  (Files API + Vector Stores)
 │   │       └── registry.py         LLMProvider registry · get_llm_provider()
-│   └── documents/helpers.py        upload validation · schedule_transformation · schema builders
+│   └── documents/helpers.py        upload validation · schema builders
 │
 ├── celery/
 │   ├── tasks/job_execution.py      run_collection_setup_job · run_collection_batch_job ·
@@ -156,18 +156,13 @@ sequenceDiagram
     participant V as helpers (validation)
     participant S3 as Object storage
     participant DB as PostgreSQL
-    participant T as schedule_transformation
 
-    C->>R: multipart file (+ optional target_format / transformer / callback_url)
-    R->>V: pre_transform_validation(filename, target_format, transformer)
+    C->>R: multipart file
+    R->>V: validate_upload(src) → extension + content sanity check
     R->>V: calculate_file_size() → reject if > MAX_DOC_SIZE_MB (25 MB) → 413
     R->>S3: storage.put(src, Path(document_id))
     R->>DB: DocumentCrud.update(Document{id, fname, file_size_kb, object_store_url})
-    opt transformation requested
-        R->>T: schedule a doc-transformation Celery job
-        Note over T: produces a derived Document with source_document_id
-    end
-    R-->>C: 200 {document_id, signed_url, transformation_job?}
+    R-->>C: 200 {document_id, signed_url}
 ```
 
 What lands in the DB ([models/document.py](../../backend/app/models/document.py)):
@@ -178,7 +173,7 @@ What lands in the DB ([models/document.py](../../backend/app/models/document.py)
 | `object_store_url` | S3 location of the raw bytes |
 | `file_size_kb` | used later for batch sizing |
 | `openai_file_id` | **null on upload** — filled lazily the first time the doc is pushed to OpenAI (§7) |
-| `source_document_id` | set only for transformation outputs (lineage) |
+| `source_document_id` | set only on legacy transformation outputs (lineage); document transformation has been removed |
 | `deleted_at` | soft-delete marker |
 
 Notes:
@@ -186,11 +181,6 @@ Notes:
 - Upload is **synchronous** and **one document per request**. To build a
   knowledge base from many files, the caller uploads each file, collects the
   returned IDs, then calls `/collections` once with the full ID list.
-- **Transformations** (e.g. `docx → md`) are a separate subsystem. When
-  requested, a transform job runs on Celery and emits a *new* `document` row
-  (with `source_document_id` pointing at the original). The knowledge base is
-  built from whichever document IDs the caller ultimately passes to
-  `/collections`.
 - Max **per-document** size is `MAX_DOC_SIZE_MB = 25 MB`
   ([services/collections/helpers.py](../../backend/app/services/collections/helpers.py));
   larger uploads are rejected with `413`.
@@ -531,8 +521,8 @@ is DB + storage only; it never touches collections or the provider:
 - `DELETE /documents/{id}` sets `deleted_at` on the row. Bytes stay in S3. The
   document drops out of document endpoints and of `GET /collections/{id}?include_docs=true`.
 - `DELETE /documents/{id}/permanent` deletes the S3 object, then the row. Rows
-  that reference the document (transformed documents, `doc_transformation_job`,
-  `fine_tuning`, `model_evaluation`, `document_collection`) go via
+  that reference the document (legacy transformed documents, `fine_tuning`,
+  `model_evaluation`, `document_collection`) go via
   `ON DELETE CASCADE`. Soft-deleted documents can be purged too.
 
 Collections that contain the document keep their vector stores and provider

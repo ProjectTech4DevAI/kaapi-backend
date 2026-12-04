@@ -19,10 +19,6 @@ PROTECTED_ENDPOINTS = [
     (f"{settings.API_V1_STR}/documents", "POST"),
     (f"{settings.API_V1_STR}/documents/12345678-1234-5678-1234-567812345678", "GET"),
     (f"{settings.API_V1_STR}/documents/12345678-1234-5678-1234-567812345678", "DELETE"),
-    (
-        f"{settings.API_V1_STR}/documents/transformation/12345678-1234-5678-1234-567812345678",
-        "GET",
-    ),
     (f"{settings.API_V1_STR}/cron/evaluations", "GET"),
     (f"{settings.API_V1_STR}/cron/pending-jobs", "GET"),
     (f"{settings.API_V1_STR}/evaluations/datasets", "POST"),

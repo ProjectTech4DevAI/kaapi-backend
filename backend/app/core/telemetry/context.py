@@ -41,11 +41,9 @@ _LOGGER_MODULES: dict[str, LogModuleEnum] = {
     # -------- KNOWLEDGEBASE --------
     "app.api.routes.collection_job": LogModuleEnum.KNOWLEDGEBASE,
     "app.api.routes.collections": LogModuleEnum.KNOWLEDGEBASE,
-    "app.api.routes.doc_transformation_job": LogModuleEnum.KNOWLEDGEBASE,
     "app.api.routes.documents.document": LogModuleEnum.KNOWLEDGEBASE,
     "app.crud.collection.collection": LogModuleEnum.KNOWLEDGEBASE,
     "app.crud.collection.collection_job": LogModuleEnum.KNOWLEDGEBASE,
-    "app.crud.document.doc_transformation_job": LogModuleEnum.KNOWLEDGEBASE,
     "app.crud.document.document": LogModuleEnum.KNOWLEDGEBASE,
     "app.crud.document_collection": LogModuleEnum.KNOWLEDGEBASE,
     "app.crud.rag.gemini": LogModuleEnum.KNOWLEDGEBASE,
@@ -56,8 +54,6 @@ _LOGGER_MODULES: dict[str, LogModuleEnum] = {
     "app.services.collections.providers.gemini": LogModuleEnum.KNOWLEDGEBASE,
     "app.services.collections.providers.openai": LogModuleEnum.KNOWLEDGEBASE,
     "app.services.collections.providers.registry": LogModuleEnum.KNOWLEDGEBASE,
-    "app.services.doctransform.job": LogModuleEnum.KNOWLEDGEBASE,
-    "app.services.doctransform.zerox_transformer": LogModuleEnum.KNOWLEDGEBASE,
     "app.services.documents.helpers": LogModuleEnum.KNOWLEDGEBASE,
     "app.services.documents.validator": LogModuleEnum.KNOWLEDGEBASE,
     # -------- LLM_CALL --------

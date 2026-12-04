@@ -5,7 +5,6 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
 
 from app.core.util import now
-from app.models.doc_transformation_job import TransformationStatus
 
 
 class DocumentBase(SQLModel):
@@ -101,22 +100,11 @@ class TransformedDocumentPublic(DocumentPublic):
     )
 
 
-class TransformationJobInfo(SQLModel):
-    message: str
-    job_id: UUID = Field(description="The unique identifier of the transformation job")
-    status: TransformationStatus
-    transformer: str = Field(description="The name of the transformer used")
-    status_check_url: str = Field(
-        description="The URL to check the status of the transformation job"
-    )
-
-
 class DocumentUploadResponse(DocumentPublic):
     # Intentionally narrows the optional parent field: an upload always returns a URL.
     signed_url: str = Field(
         description="A signed URL for accessing the document"
     )  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
-    transformation_job: TransformationJobInfo | None = None
 
 
 class DocumentUploadRequest(SQLModel):
@@ -138,16 +126,3 @@ class DocumentUploadInitiateResponse(SQLModel):
     expires_in: int = Field(
         description="Effective lifetime of the upload URL in seconds, after server-side capping"
     )
-
-
-class DocTransformationJobPublic(SQLModel):
-    job_id: UUID
-    source_document_id: UUID
-    status: TransformationStatus
-    transformed_document: TransformedDocumentPublic | None = None
-    error_message: str | None = None
-
-
-class DocTransformationJobsPublic(SQLModel):
-    jobs: list[DocTransformationJobPublic]
-    jobs_not_found: list[UUID]
