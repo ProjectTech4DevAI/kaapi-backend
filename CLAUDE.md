@@ -55,7 +55,6 @@ The backend follows a layered architecture located in `backend/app/`:
   - Database connection and session management
   - Security (JWT, password hashing, API keys)
   - Cloud storage (`cloud/storage.py`)
-  - Document transformation (`doctransform/`)
   - Fine-tuning utilities (`finetune/`)
   - Langfuse observability integration (`langfuse/`)
   - Exception handlers and middleware

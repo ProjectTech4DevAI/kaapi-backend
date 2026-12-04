@@ -1,40 +1,37 @@
 # Module: Knowledge Base
 
-Documents + collections for RAG: upload documents, transform them, group into provider vector-store collections.
+Documents + collections for RAG: upload documents and group them into provider vector-store collections. Document transformation (Zerox pdf→markdown) was removed; `doc_transformation_job` was dropped in migration 096.
 Deep dive: `docs/architecture/kaapi-knowledge-base-ARCHITECTURE.md` (§3 upload, §5 collection lifecycle, §6 batching, §7 dedup, §8 provider abstraction, §10 deletion).
 
 All paths relative to `backend/app/`.
 
 ## Routes
-- `api/routes/documents/document.py` — upload/list (v1 multipart upload, the only path that transforms); `DELETE /documents/{id}` soft-deletes the row, `DELETE /documents/{id}/permanent` removes the S3 object and the row (dependents cascade). Neither touches collections or the provider.
-- `api/routes/documents/v2/document.py` — v2 pre-signed upload: `POST /documents/uploads` → 200 (issues a pre-signed POST to a pending key; nothing persisted) then `PUT /documents/{document_id}` → 201 (registers the pending object; no body); no transformation
+- `api/routes/documents/document.py` — upload/list (v1 multipart upload); `DELETE /documents/{id}` soft-deletes the row, `DELETE /documents/{id}/permanent` removes the S3 object and the row (dependents cascade). Neither touches collections or the provider.
+- `api/routes/documents/v2/document.py` — v2 pre-signed upload: `POST /documents/uploads` → 200 (issues a pre-signed POST to a pending key; nothing persisted) then `PUT /documents/{document_id}` → 201 (registers the pending object; no body)
 - `api/routes/collections.py`, `api/routes/collection_job.py` — collection CRUD + job status
-- `api/routes/doc_transformation_job.py` — transform job status
 
 ## Tables (SQLModel)
 | Table | Model |
 |---|---|
-| `document` (Document; self-FK parent→transformed child) | `models/document.py` |
+| `document` (Document; self-FK parent→transformed child, legacy rows only) | `models/document.py` |
 | `collection` (Collection) | `models/collection.py` |
 | `document_collection` (join) | `models/document_collection.py` |
 | `collection_job` (CollectionJob) | `models/collection_job.py` |
-| `doc_transformation_job` | `models/doc_transformation_job.py` |
 | `file` (File) | `models/file.py` |
 
 ## Services / CRUD
 - `services/collections/` — `create_collection.py`, `delete_collection.py`, `providers/`, `helpers.py`
-- `services/documents/` — `helpers.py` (v1 upload path), `registration.py` (v2 upload policy: `initiate_document_upload`, `register_uploaded_document`), `validator.py`, `constants.py` (`MAX_DOC_SIZE_MB`, v2 upload limits)
-- `services/doctransform/` — `job.py`, `registry.py`, `transformer.py`, `zerox_transformer.py`
+- `services/documents/` — `helpers.py` (v1 upload path), `registration.py` (v2 upload policy: `initiate_document_upload`, `register_uploaded_document`), `validator.py`, `formats.py` (extension → format map), `constants.py` (`MAX_DOC_SIZE_MB`, v2 upload limits)
 - `crud/collection/`, `crud/document/`, `crud/document_collection.py`, `crud/rag/` (`OpenAIVectorStoreCrud`: create/read/update/delete + `search`, used by the chatbot rag agent), `crud/file.py`
 
 ## Async
-- Collection create/delete and doc transforms run as Celery jobs (`collection_job`, `doc_transformation_job` track state).
+- Collection create/delete run as Celery jobs (`collection_job` tracks state).
 
 ## External
-- OpenAI vector stores / file uploads, object storage (`core/cloud/storage.py`), Zerox/OCR for transforms.
+- OpenAI vector stores / file uploads, object storage (`core/cloud/storage.py`).
 
 ## Gotchas
-- `signed_url` behaviour is chosen per request by the `download` query param (default false = inline, as before). `put()` stores the upload's `Content-Type`, so a bare presigned URL for a PDF opens in a tab (CSV/XLSX datasets happen to download, which is why only KB docs looked broken). `get_signed_url(..., filename=...)` adds `ResponseContentDisposition: attachment`; `_signed_url()` in `services/documents/helpers.py` passes `fname` only when `download` is set, and the flag threads through `build_document_schema(s)` / `build_job_schema(s)` from `api/routes/documents/document.py`, `doc_transformation_job.py` and `collections.py`. An attachment URL will not render in an `<iframe>`, so preview callers must leave `download` off. The upload response and the doc-transform callback have no request to carry the flag and always sign inline. Leave `filename` unset for URLs meant to play inline (TTS audio in `api/routes/llm.py`).
+- `signed_url` behaviour is chosen per request by the `download` query param (default false = inline, as before). `put()` stores the upload's `Content-Type`, so a bare presigned URL for a PDF opens in a tab (CSV/XLSX datasets happen to download, which is why only KB docs looked broken). `get_signed_url(..., filename=...)` adds `ResponseContentDisposition: attachment`; `_signed_url()` in `services/documents/helpers.py` passes `fname` only when `download` is set, and the flag threads through `build_document_schema(s)` from `api/routes/documents/document.py` and `collections.py`. An attachment URL will not render in an `<iframe>`, so preview callers must leave `download` off. The upload response has no request to carry the flag and always signs inline. Leave `filename` unset for URLs meant to play inline (TTS audio in `api/routes/llm.py`).
 - Uploads de-duplicate by provider file ID (see deep dive §7).
 - v2 never sees the bytes, so `validate_document_content` sniffing (v1 only) is skipped. Uploads land at `pending/{storage_path}/{document_id}` (no extension); registration copies to the final `{storage_path}/{document_id}` (same shape as v1) and deletes the pending copy once the row commits. The size cap is enforced by the pre-signed POST's `content-length-range` at upload time, and the filename is signed into object metadata (`x-amz-meta-filename`, URL-encoded) — registration reads it back via `head`, so the client never sends the filename twice and cannot swap it.
 - Registration copies **before** it measures: the pending object stays writable through its ticket, so it heads the frozen final key (never presigned) for the size it records. This closes the check-then-copy race on the recorded size.

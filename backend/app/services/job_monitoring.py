@@ -13,11 +13,9 @@ from app.crud.job.pending_monitor import (
     StaleGroup,
     StalePendingResult,
     count_stale_pending_collection_jobs,
-    count_stale_pending_doc_transformation_jobs,
     count_stale_llm_pending_jobs,
 )
 from app.models.collection_job import CollectionJobStatus
-from app.models.doc_transformation_job import TransformationStatus
 from app.models.job import JobStatus
 
 logger = logging.getLogger(__name__)
@@ -27,7 +25,6 @@ PENDING_JOBS_EVENT_MESSAGE = "Some jobs have been pending for longer than expect
 TABLE_DOMAIN_LABEL = {
     "job": "LLM job",
     "collection_jobs": "Collection job",
-    "doc_transformation_job": "Document job",
 }
 
 
@@ -223,20 +220,6 @@ def monitor_pending_jobs(session: Session) -> dict[str, Any]:
                 session,
                 lower_cutoff=as_of
                 - timedelta(minutes=settings.COLLECTION_PENDING_THRESHOLD_MINUTES),
-                upper_cutoff=upper_cutoff,
-            ),
-            as_of=as_of,
-        ),
-        _build_summary(
-            table="doc_transformation_job",
-            status=TransformationStatus.PENDING.value,
-            threshold_minutes=settings.DOC_TRANSFORMATION_PENDING_THRESHOLD_MINUTES,
-            result=count_stale_pending_doc_transformation_jobs(
-                session,
-                lower_cutoff=as_of
-                - timedelta(
-                    minutes=settings.DOC_TRANSFORMATION_PENDING_THRESHOLD_MINUTES
-                ),
                 upper_cutoff=upper_cutoff,
             ),
             as_of=as_of,

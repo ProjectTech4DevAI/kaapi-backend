@@ -8,7 +8,6 @@ from .collection.collection import CollectionCrud
 from .collection.collection_job import CollectionJobCrud
 from .document.document import DocumentCrud
 from .document_collection import DocumentCollectionCrud
-from .document.doc_transformation_job import DocTransformationJobCrud
 from .jobs import JobCrud
 
 from .organization import (

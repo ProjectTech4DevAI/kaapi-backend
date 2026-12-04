@@ -208,7 +208,6 @@ class Settings(BaseSettings):
     PENDING_RECENT_GRACE_MINUTES: int = 3
     LLM_PENDING_THRESHOLD_MINUTES: int = 30
     COLLECTION_PENDING_THRESHOLD_MINUTES: int = 30
-    DOC_TRANSFORMATION_PENDING_THRESHOLD_MINUTES: int = 30
     # A fast run stuck in `processing` past this with no chunk progress is stalled;
     # the cron healer re-enqueues its missing chunk tasks.
     EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 15

@@ -14,7 +14,6 @@ SENTINEL = object()
         ("run_llm_job", "app.services.llm.jobs.execute_job"),
         ("run_llm_chain_job", "app.services.llm.jobs.execute_chain_job"),
         ("run_guardrails_job", "app.services.guardrails.jobs.execute_job"),
-        ("run_doctransform_job", "app.services.doctransform.job.execute_job"),
         (
             "run_collection_setup_job",
             "app.services.collections.create_collection.execute_setup_job",

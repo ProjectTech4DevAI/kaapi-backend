@@ -11,7 +11,7 @@ from app.core.cloud import get_cloud_storage
 from app.core.cloud.storage import PENDING_PREFIX, ObjectNotFoundError
 from app.crud import DocumentCrud
 from app.models import Document, DocumentPublic, DocumentUploadInitiateResponse
-from app.services.doctransform.registry import get_file_format
+from app.services.documents.formats import get_file_format
 from app.services.documents.constants import (
     MAX_UPLOAD_BYTES,
     UPLOAD_URL_EXPIRY_SECONDS,
