@@ -10,6 +10,8 @@ import httpx
 import pytest
 from sqlmodel import Session, func, select
 
+from app.crud import JobCrud
+from app.models import JobType
 from app.models.llm import (
     LLMCallResponse,
     LLMResponse,
@@ -18,9 +20,15 @@ from app.models.llm import (
     TextOutput,
     Usage,
 )
-from app.models.llm.request import ConfigBlob, LLMCallConfig, LlmCall
+from app.models.llm.request import (
+    ConfigBlob,
+    LLMCallConfig,
+    LlmCall,
+    build_kaapi_completion_config,
+)
 from app.services.llm.chain.types import BlockResult
 from app.services.llm.jobs import execute_llm_call
+from app.tests.utils.test_data import create_test_config
 from app.tests.utils.utils import get_project
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
@@ -480,3 +488,42 @@ class TestFileSearchResultsAreOptIn:
         params = self._params_sent_to_provider(provider)
         assert params["tools"][0]["type"] == "file_search"
         assert "include" not in params
+
+
+class TestReplyLanguage:
+    def test_stored_text_config_gets_reply_instruction_and_keeps_its_reference(
+        self, db: Session, provider, metrics, provider_response
+    ):
+        provider.execute.return_value = (provider_response, None)
+        project = get_project(db)
+        stored = create_test_config(
+            db,
+            project_id=project.id,
+            config_blob=ConfigBlob(
+                completion=build_kaapi_completion_config(
+                    provider="openai",
+                    type="text",
+                    params={"model": "gpt-4o", "instructions": "Be brief."},
+                )
+            ),
+        )
+        job = JobCrud(db).create(job_type=JobType.LLM_CHAIN, project_id=project.id)
+
+        result = execute_llm_call(
+            config=LLMCallConfig(id=stored.id, version=1),
+            query=QueryParams(input="what are my land rights"),
+            job_id=job.id,
+            project_id=project.id,
+            organization_id=project.organization_id,
+            request_metadata=None,
+            langfuse_credentials=None,
+            reply_language="hi-IN",
+        )
+
+        assert result.error is None
+        sent = provider.execute.call_args.args[0].params
+        assert sent["instructions"] == (
+            "Be brief.\n\nAlways reply in Hindi, in its native script."
+        )
+        row = db.get(LlmCall, result.llm_call_id)
+        assert row.config == {"config_id": str(stored.id), "config_version": 1}

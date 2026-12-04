@@ -9,6 +9,7 @@ from typing import Literal, Annotated
 
 from sqlmodel import SQLModel, Field
 
+from app.models.llm.decision import DecisionOutput
 from app.models.llm.request import AudioContent, TextContent
 
 
@@ -131,3 +132,27 @@ class LLMJobPublic(SQLModel):
     status: str
     llm_response: LLMCallResponse | None = None
     error_message: str | None = None
+
+
+class DecisionLLMResponse(LLMResponse):
+    """LLMResponse of a Decision call; only the output type differs."""
+
+    output: (  # pyright: ignore[reportIncompatibleVariableOverride]
+        DecisionOutput | None
+    ) = Field(
+        ..., description="The chosen label with its confidence and probabilities."
+    )
+
+
+class DecisionCallResponse(LLMCallResponse):
+    response: (  # pyright: ignore[reportIncompatibleVariableOverride]
+        DecisionLLMResponse
+    ) = Field(..., description="Normalized decision response.")
+
+
+class DecisionJobPublic(LLMJobPublic):
+    """Poll response of GET /decisions/call/{job_id}."""
+
+    llm_response: (  # pyright: ignore[reportIncompatibleVariableOverride]
+        DecisionCallResponse | None
+    ) = None

@@ -7,6 +7,11 @@ from sqlmodel import Session
 from app.crud.credentials import get_provider_credential
 from app.crud.model_config import is_reasoning_model
 from app.models.llm import KaapiCompletionConfig, NativeCompletionConfig
+from app.models.llm.decision import (
+    DECISION_QUESTION_ID,
+    DECISION_QUESTION_TYPE,
+    DecisionLLMParams,
+)
 from app.models.llm.request import STTLLMParams, TextLLMParams, TTSLLMParams
 from app.models.llm.constants import (
     BCP47_LOCALE_TO_GEMINI_LANG,
@@ -26,7 +31,9 @@ from google.genai import _transformers as genai_transformers
 
 # Mappers accept typed Kaapi params where the caller has them; the dict form
 # stays for native/stored configs whose params are persisted as plain JSON.
-KaapiParamsInput = TextLLMParams | STTLLMParams | TTSLLMParams | dict[str, Any]
+KaapiParamsInput = (
+    TextLLMParams | STTLLMParams | TTSLLMParams | DecisionLLMParams | dict[str, Any]
+)
 
 ANTHROPIC_DEFAULT_TEMPERATURE = 1.0
 
@@ -373,6 +380,32 @@ def map_kaapi_to_openai_params(
     return openai_params, warnings
 
 
+def map_kaapi_to_openai_decision_params(
+    kaapi_params: KaapiParamsInput,
+) -> tuple[dict[str, Any], list[str]]:
+    """Map Decision params to the OpenAI Decisions body (`model` + `questions`).
+
+    `decision_type` rides along for the provider to copy into the result; it is
+    not sent to OpenAI.
+    """
+    params = kaapi_params_as_dict(kaapi_params)
+    return {
+        "model": params["model"],
+        "decision_type": params["decision_type"],
+        "questions": [
+            {
+                "type": DECISION_QUESTION_TYPE,
+                "name": DECISION_QUESTION_ID,
+                "instructions": params["instructions"],
+                "choices": [
+                    {"value": label, "description": description}
+                    for label, description in params["choices"].items()
+                ],
+            }
+        ],
+    }, []
+
+
 def map_kaapi_to_google_params(
     kaapi_params: KaapiParamsInput, completion_type: str = CompletionType.TEXT
 ) -> tuple[dict[str, Any], list[str]]:
@@ -493,6 +526,17 @@ def map_kaapi_to_google_params(
         response_format = params.get("response_format")
         if response_format:
             google_params["response_format"] = response_format
+
+    elif completion_type == CompletionType.DECISION:
+        # decision_type is copied into the result by the provider, not sent to Gemini.
+        google_params["decision_type"] = params["decision_type"]
+        google_params["questions"] = {
+            DECISION_QUESTION_ID: {
+                "type": DECISION_QUESTION_TYPE,
+                "instructions": params["instructions"],
+                "criteria": dict(params["choices"]),
+            }
+        }
 
     else:
         return {}, [f"Unsupported completion type '{completion_type}' for Google AI"]
@@ -867,6 +911,16 @@ def transform_kaapi_config_to_native(
     kaapi_params = kaapi_config.params
 
     if kaapi_config.provider == Provider.OPENAI:
+        if kaapi_config.type == CompletionType.DECISION:
+            mapped_params, warnings = map_kaapi_to_openai_decision_params(kaapi_params)
+            return (
+                NativeCompletionConfig(
+                    provider="openai-native",
+                    params=mapped_params,
+                    type=kaapi_config.type,
+                ),
+                warnings,
+            )
         mapped_params, warnings = map_kaapi_to_openai_params(
             session=session, kaapi_params=kaapi_params
         )

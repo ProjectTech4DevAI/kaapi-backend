@@ -26,6 +26,14 @@ from app.models.llm.request import (
     ImageInput,
     PDFInput,
 )
+from app.models.llm.decision import (
+    DecisionContent,
+    DecisionLLMParams,
+    DecisionOutput,
+    DecisionTypeEnum,
+    KaapiDecisionCompletionConfig,
+)
+from app.models.llm.request import DecisionCallRequest, DecisionQueryParams
 from app.models.llm.response import (
     LLMCallResponse,
     LLMResponse,
@@ -37,4 +45,7 @@ from app.models.llm.response import (
     IntermediateChainResponse,
     LLMJobImmediatePublic,
     LLMJobPublic,
+    DecisionLLMResponse,
+    DecisionCallResponse,
+    DecisionJobPublic,
 )

@@ -57,13 +57,14 @@ class ModelConfigBase(SQLModel):
                     "text",
                     "stt",
                     "tts",
+                    "decision",
                     name="completion_type_enum",
                     schema="global",
                     create_type=False,
                 )
             ),
             nullable=False,
-            comment="supported completion types: text, stt, tts",
+            comment="supported completion types: text, stt, tts, decision",
         ),
     )
 

@@ -107,6 +107,20 @@ class TestSarvamAIProviderSTT:
         assert result.response.provider == "sarvamai-native"
         assert result.response.provider_response_id == "req_stt_123"
         assert result.usage.output_tokens == 2  # Number of words
+        assert result.response.output.content.language_code == "hi-IN"
+
+    @pytest.mark.parametrize("detected", [None, "unknown", "fr-FR"])
+    def test_stt_drops_missing_or_unsupported_detected_language(
+        self, provider, mock_client, stt_config, query_params, temp_audio_file, detected
+    ):
+        mock_client.speech_to_text.transcribe.return_value = mock_sarvam_stt_response(
+            language_code=detected
+        )
+
+        result, error = provider.execute(stt_config, query_params, temp_audio_file)
+
+        assert error is None
+        assert result.response.output.content.language_code is None
 
     def test_stt_success_with_translate_mode(
         self, provider, mock_client, query_params, temp_audio_file

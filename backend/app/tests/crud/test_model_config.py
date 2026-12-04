@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from sqlmodel import Session
 
 from app.crud import model_config as model_config_crud
 
