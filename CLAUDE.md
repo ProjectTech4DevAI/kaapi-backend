@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 ## Project Overview
 
-Kaapi is an AI platform built with FastAPI and PostgreSQL, containerized with Docker. It provides AI capabilities including OpenAI assistants, fine-tuning, document processing, and collection management.
+Kaapi is an AI platform built with FastAPI and PostgreSQL, containerized with Docker. It provides AI capabilities including LLM calls, evaluations, document and collection management, and OpenAI assistants.
 
 ## Key Commands
 
@@ -55,7 +55,6 @@ The backend follows a layered architecture located in `backend/app/`:
   - Database connection and session management
   - Security (JWT, password hashing, API keys)
   - Cloud storage (`cloud/storage.py`)
-  - Fine-tuning utilities (`finetune/`)
   - Langfuse observability integration (`langfuse/`)
   - Exception handlers and middleware
 

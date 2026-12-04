@@ -5,8 +5,6 @@ from sqlmodel import Session
 from app.models.provider_credentials import Provider
 from app.crud import (
     APIKeyCrud,
-    create_fine_tuning_job,
-    create_model_evaluation,
     create_organization,
     create_project,
     set_creds_for_org,
@@ -23,11 +21,6 @@ from app.models import (
     CredsCreate,
     EvaluationDataset,
     EvaluationRun,
-    FineTuning,
-    FineTuningJobCreate,
-    ModelEvaluation,
-    ModelEvaluationBase,
-    ModelEvaluationStatus,
     Organization,
     OrganizationCreate,
     Project,
@@ -185,78 +178,6 @@ def create_test_credential(db: Session) -> tuple[list[Credential], Project]:
 
     # Return both credentials combined
     return (openai_credentials + langfuse_credentials, project)
-
-
-def create_test_fine_tuning_jobs(
-    db: Session,
-    ratios: list[float],
-) -> tuple[list[FineTuning], bool]:
-    project = get_project(db, "Dalgo")
-    document = get_document(db, "dalgo_sample.json")
-    jobs = []
-    any_created = False
-
-    for ratio in ratios:
-        job_request = FineTuningJobCreate(
-            document_id=document.id,
-            base_model="gpt-4o",
-            split_ratio=[ratio],
-            system_prompt="str",
-        )
-        job, created = create_fine_tuning_job(
-            session=db,
-            request=job_request,
-            split_ratio=ratio,
-            project_id=project.id,
-            organization_id=project.organization_id,
-        )
-        jobs.append(job)
-        if created:
-            any_created = True
-
-    return jobs, any_created
-
-
-def create_test_finetuning_job_with_extra_fields(
-    db: Session,
-    ratios: list[float],
-) -> tuple[list[FineTuning], bool]:
-    jobs, _ = create_test_fine_tuning_jobs(db, ratios)
-
-    if jobs:
-        for job in jobs:
-            job.test_data_s3_object = "test_data_s3_object_example"
-            job.fine_tuned_model = "fine_tuned_model_name"
-
-    return jobs, True
-
-
-def create_test_model_evaluation(db: Session) -> list[ModelEvaluation]:
-    fine_tune_jobs, _ = create_test_finetuning_job_with_extra_fields(db, [0.5, 0.7])
-
-    model_evaluations = []
-
-    for fine_tune in fine_tune_jobs:
-        request = ModelEvaluationBase(
-            fine_tuning_id=fine_tune.id,
-            system_prompt=fine_tune.system_prompt,
-            base_model=fine_tune.base_model,
-            fine_tuned_model=fine_tune.fine_tuned_model,
-            document_id=fine_tune.document_id,
-            test_data_s3_object=fine_tune.test_data_s3_object,
-        )
-
-        model_eval = create_model_evaluation(
-            session=db,
-            request=request,
-            project_id=fine_tune.project_id,
-            organization_id=fine_tune.organization_id,
-            status=ModelEvaluationStatus.pending,
-        )
-
-        model_evaluations.append(model_eval)
-
-    return model_evaluations
 
 
 def create_test_config(

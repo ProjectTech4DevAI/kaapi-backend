@@ -163,7 +163,7 @@ def soft_delete_project(*, session: Session, project: Project) -> list[int]:
 def hard_delete_project(*, session: Session, project: Project) -> list[int]:
     """
     Permanently delete a project and everything owned by it — collections,
-    documents, credentials, assistants, fine-tunings, and
+    documents, credentials, assistants, and
     user-project mappings all cascade away. This cannot be undone.
 
     User *accounts* are still never deleted (a user may belong to other
