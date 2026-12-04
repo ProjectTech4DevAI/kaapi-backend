@@ -37,6 +37,7 @@ def _initialize_worker_observability() -> None:
         from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
 
         from app.core.telemetry import init_sentry
+        from app.core.telemetry.constants import TENANT_ORG_ID, TENANT_PROJECT_ID
 
         init_sentry(
             integrations=[
@@ -55,8 +56,8 @@ def _initialize_worker_observability() -> None:
             sentry_sdk.set_tag("celery.task_name", task.name)
             task_kwargs = kwargs or {}
             for tag, key in (
-                ("tenant.project_id", "project_id"),
-                ("tenant.org_id", "organization_id"),
+                (TENANT_PROJECT_ID, "project_id"),
+                (TENANT_ORG_ID, "organization_id"),
             ):
                 if task_kwargs.get(key) is not None:
                     sentry_sdk.set_tag(tag, str(task_kwargs[key]))
@@ -146,17 +147,17 @@ def initialize_worker_process(**_) -> None:
 
     - Initialize Sentry so task transactions, errors, and logs ship to Sentry.
     - Set up OpenTelemetry so Celery tasks emit spans bridged into Sentry.
-    - Pre-import LLM modules so first-call latency doesn't pay a cold-import cost.
     """
     _initialize_worker_observability()
-
-    import app.services.llm.jobs  # noqa: F401
 
 
 @worker_init.connect
 def initialize_worker(**_) -> None:
-    """Initialize worker observability for non-prefork pools (e.g. gevent)."""
+    """Runs in the main process before the pool forks."""
     _initialize_worker_observability()
+
+    # Children inherit this import; per-child cold imports caused SIGKILL loops (#1356)
+    import app.services.llm.jobs  # noqa: F401
 
 
 # Create Celery instance
@@ -202,6 +203,7 @@ celery_app.conf.update(
     worker_concurrency=settings.COMPUTED_CELERY_WORKER_CONCURRENCY,
     worker_max_tasks_per_child=settings.CELERY_WORKER_MAX_TASKS_PER_CHILD,
     worker_max_memory_per_child=settings.CELERY_WORKER_MAX_MEMORY_PER_CHILD,
+    worker_proc_alive_timeout=settings.CELERY_WORKER_PROC_ALIVE_TIMEOUT,
     # Security
     worker_hijack_root_logger=False,
     worker_log_color=False,

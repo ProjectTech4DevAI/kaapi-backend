@@ -13,7 +13,14 @@ from app.crud.llm import (
     update_llm_call_input,
     update_llm_call_response,
 )
-from app.models.llm.request import AudioContent, AudioInput, TextContent, TextInput
+from app.models.llm.request import (
+    AudioContent,
+    AudioInput,
+    ImageContent,
+    ImageInput,
+    TextContent,
+    TextInput,
+)
 from app.models import Project, Organization
 from app.models.llm import (
     ConfigBlob,
@@ -26,6 +33,7 @@ from app.models.llm.request import (
 )
 from app.tests.utils.utils import get_project, get_organization
 from app.tests.utils.llm import create_llm_job
+from app.tests.utils.test_data import build_decision_config_blob
 
 
 @pytest.fixture
@@ -121,6 +129,76 @@ class TestSerializeInput:
         assert result["url"] == url
         assert result["mime_type"] == "audio/wav"
         assert "size_bytes" not in result
+
+    def test_image_url_stores_url(self) -> None:
+        url = "https://example.com/media/classroom-photo.jpg"
+        image = ImageInput(
+            content=ImageContent(format="url", value=url, mime_type="image/jpeg")
+        )
+
+        assert json.loads(serialize_input(image)) == {
+            "type": "image",
+            "images": [{"format": "url", "mime_type": "image/jpeg", "url": url}],
+        }
+
+    def test_image_base64_stores_size_not_data(self) -> None:
+        b64_value = "A" * 400  # decodes to 300 bytes
+        image = ImageInput(
+            content=[
+                ImageContent(format="base64", value=b64_value, mime_type="image/png")
+            ]
+        )
+
+        stored = serialize_input(image)
+
+        assert b64_value not in stored
+        assert json.loads(stored)["images"] == [
+            {"format": "base64", "mime_type": "image/png", "size_bytes": 300}
+        ]
+
+    def test_multimodal_list_stores_each_part(self) -> None:
+        url = "https://example.com/media/classroom-photo.jpg"
+        parts = [
+            TextInput(content=TextContent(value="Grade 6")),
+            ImageInput(
+                content=ImageContent(format="url", value=url, mime_type="image/jpeg")
+            ),
+        ]
+
+        assert json.loads(serialize_input(parts)) == [
+            {"type": "text", "value": "Grade 6"},
+            {
+                "type": "image",
+                "images": [{"format": "url", "mime_type": "image/jpeg", "url": url}],
+            },
+        ]
+
+
+def test_create_llm_call_decision(
+    db: Session,
+    test_job,
+    test_project: Project,
+    test_organization: Organization,
+) -> None:
+    config_blob = build_decision_config_blob()
+    request = LLMCallRequest(
+        query=QueryParams(input="Students watch a video."),
+        config=LLMCallConfig(blob=config_blob),
+    )
+
+    llm_call = create_llm_call(
+        db,
+        request=request,
+        job_id=test_job.id,
+        project_id=test_project.id,
+        organization_id=test_organization.id,
+        resolved_config=config_blob,
+        original_provider="openai",
+    )
+
+    assert llm_call.input_type == "text"
+    assert llm_call.output_type == "decision"
+    assert llm_call.model == "gpt-6-luna"
 
 
 def test_create_llm_call_text(

@@ -179,6 +179,8 @@ class Settings(BaseSettings):
     CELERY_RESULT_EXPIRES: int = 3600
     CELERY_BROKER_POOL_LIMIT: int = 10
     CELERY_WORKER_PREFETCH_MULTIPLIER: int = 1
+    # Billiard's 4s default kills slow forks under CPU load (#1356)
+    CELERY_WORKER_PROC_ALIVE_TIMEOUT: float = 10.0
     CELERY_ENABLE_UTC: bool = True
     CELERY_TIMEZONE: str = "UTC"
 

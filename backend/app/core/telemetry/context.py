@@ -9,15 +9,21 @@ from enum import StrEnum
 import sentry_sdk
 from opentelemetry import trace
 
+from app.core.telemetry.constants import (
+    LOG_LOCATION_FIELD,
+    LOG_MODULE_FIELD,
+    TENANT_ORG_ID,
+    TENANT_PROJECT_ID,
+)
+
 logger = logging.getLogger(__name__)
 
 _log_context_var: ContextVar[dict[str, str] | None] = ContextVar(
     "kaapi_log_context", default=None
 )
 
-# Sentry skips "_"-prefixed record attributes, so only LOG_MODULE_FIELD reaches Sentry Logs.
-LOG_MODULE_FIELD = "log_module"
-LOG_LOCATION_FIELD = "_log_location"
+# Kwargs can't carry dotted names, so log_context(org_id=...) is stored under the tenant keys.
+_TENANT_FIELD_KEYS = {"org_id": TENANT_ORG_ID, "project_id": TENANT_PROJECT_ID}
 
 
 class LogModuleEnum(StrEnum):
@@ -114,17 +120,17 @@ def set_request_log_context(
     current = _log_context_var.get() or {}
     payload = dict(current)
     if org_id is not None:
-        payload["org_id"] = str(org_id)
+        payload[TENANT_ORG_ID] = str(org_id)
     if project_id is not None:
-        payload["project_id"] = str(project_id)
+        payload[TENANT_PROJECT_ID] = str(project_id)
     _log_context_var.set(payload)
 
     try:
         if sentry_sdk.get_client().is_active():
             if org_id is not None:
-                sentry_sdk.set_tag("tenant.org_id", str(org_id))
+                sentry_sdk.set_tag(TENANT_ORG_ID, str(org_id))
             if project_id is not None:
-                sentry_sdk.set_tag("tenant.project_id", str(project_id))
+                sentry_sdk.set_tag(TENANT_PROJECT_ID, str(project_id))
     except Exception:
         logger.debug("[set_request_log_context] Failed to tag Sentry scope")
 
@@ -173,7 +179,7 @@ def log_context(
     for key, value in fields.items():
         if value is None:
             continue
-        payload[key] = str(value)
+        payload[_TENANT_FIELD_KEYS.get(key, key)] = str(value)
     token = _log_context_var.set(payload)
     try:
         yield
