@@ -77,13 +77,6 @@ TAG_DESCRIPTIONS: dict[str, str] = {
         "config and poll or receive the result by webhook, and check whether a "
         "submission duplicates an entry in a corpus."
     ),
-    "Fine Tuning": (
-        "Start OpenAI fine-tuning jobs from a labelled CSV dataset and refresh "
-        "their status."
-    ),
-    "Model Evaluation": (
-        "Evaluate fine-tuned models for a document and find the best-performing one."
-    ),
     "Assistants": (
         "[**Deprecated**] OpenAI Assistant creation and management. This "
         "feature will be removed in a future version."
@@ -165,8 +158,6 @@ tag_groups = [
             "TTS Evaluation",
             "Assessment",
             "Assessment (Experimental)",
-            "Fine Tuning",
-            "Model Evaluation",
             "Assistants",
             "Threads",
         ],

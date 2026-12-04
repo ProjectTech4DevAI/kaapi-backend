@@ -36,13 +36,11 @@ APIKey → Organization, Project, User  # programmatic access
 | STTSample / STTResult | stt_evaluation.py | Dataset, Run, File, Language | human annotation UI (logical) |
 | TTSResult | tts_evaluation.py | Run, Org, Project | human annotation UI (logical) |
 | Assessment / AssessmentRun | assessment.py | Config, AssessmentSubmission, BatchJob, Job, Org, Project | console UI (logical); webhook consumers (logical) |
-| Document | document.py | Project, Document (parent) | DocumentCollection, FineTuning, ModelEvaluation |
+| Document | document.py | Project, Document (parent) | DocumentCollection |
 | Collection | collection.py | Project | DocumentCollection, CollectionJob; provider vector stores (logical); rag chatbot turns search OpenAI collections by `knowledge_base_id` from the config (logical) |
 | DocumentCollection | document_collection.py | Document, Collection | RAG lookups (logical) |
 | CollectionJob | collection_job.py | Collection, Project | async collection create/delete (logical) |
 | File | file.py | Org, Project | STT samples; object storage keys (logical) |
-| FineTuning | fine_tuning.py | Document, Org, Project | ModelEvaluation |
-| ModelEvaluation | model_evaluation.py | FineTuning, Document, Org, Project | console UI (logical) |
 | Assistant | assistants.py | Org, Project | OpenAI assistants API (logical) |
 | OpenAIThread | threads.py | — | thread results read path (logical) |
 | Language | language.py (`global.languages`) | — | EvaluationDataset, EvaluationRun, STT |
