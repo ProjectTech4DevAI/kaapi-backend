@@ -34,6 +34,7 @@ from app.models.llm.request import (
 from app.tests.utils.utils import get_project, get_organization
 from app.tests.utils.llm import create_llm_job
 from app.tests.utils.test_data import build_decision_config_blob
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 @pytest.fixture
@@ -198,7 +199,7 @@ def test_create_llm_call_decision(
 
     assert llm_call.input_type == "text"
     assert llm_call.output_type == "decision"
-    assert llm_call.model == "gpt-6-luna"
+    assert llm_call.model == OPENAI_DEFAULT_MODEL
 
 
 def test_create_llm_call_text(

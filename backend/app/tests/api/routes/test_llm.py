@@ -31,6 +31,7 @@ from app.tests.utils.llm import (
     create_llm_call_with_response,
     create_llm_call_with_audio_uri_response,
 )
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 @pytest.fixture
@@ -133,7 +134,7 @@ def test_llm_call_with_kaapi_config(
                         provider="openai",
                         type="text",
                         params={
-                            "model": "gpt-4o",
+                            "model": OPENAI_DEFAULT_MODEL,
                             "instructions": "You are a physics expert",
                             "temperature": 0.5,
                         },
@@ -251,7 +252,7 @@ def test_llm_call_success_with_guardrails(
                         provider="openai-native",
                         type="text",
                         params={
-                            "model": "gpt-4o",
+                            "model": OPENAI_DEFAULT_MODEL,
                             "temperature": 0.7,
                         },
                     )
@@ -596,7 +597,7 @@ class TestDecisionCall:
             "completion": {
                 "provider": "openai",
                 "type": "text",
-                "params": {"model": "gpt-4o"},
+                "params": {"model": OPENAI_DEFAULT_MODEL},
             }
         }
 

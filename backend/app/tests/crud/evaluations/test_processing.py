@@ -21,6 +21,7 @@ from app.models import BatchJob, EvaluationDataset, EvaluationRun, Organization,
 from app.models.batch_job import BatchJobType
 from app.models.evaluation import RunModeEnum
 from app.tests.utils.test_data import create_test_config, create_test_evaluation_dataset
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 class TestParseEvaluationOutput:
@@ -587,7 +588,7 @@ class TestProcessCompletedEvaluation:
         assert result.cost is not None
         assert "response" in result.cost
         response_cost = result.cost["response"]
-        assert response_cost["model"] == "gpt-4o"
+        assert response_cost["model"] == OPENAI_DEFAULT_MODEL
         assert response_cost["input_tokens"] == 100
         assert response_cost["output_tokens"] == 50
         assert response_cost["total_tokens"] == 150
@@ -821,7 +822,7 @@ class TestProcessCompletedEmbeddingBatch:
         # embedding stage merges (not overwrites) existing cost data.
         eval_run_with_embedding_batch.cost = {
             "response": {
-                "model": "gpt-4o",
+                "model": OPENAI_DEFAULT_MODEL,
                 "input_tokens": 100,
                 "output_tokens": 50,
                 "total_tokens": 150,

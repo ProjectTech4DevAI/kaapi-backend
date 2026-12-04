@@ -21,6 +21,7 @@ from app.models.config.config import ConfigTag
 from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import create_test_config
 from app.tests.utils.utils import random_lower_string
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 URL = f"{settings.API_V1_STR}/assessments/duplicates"
 SERVICE = "app.services.assessment.duplicate_detection.service"
@@ -183,7 +184,9 @@ class TestSubmitRoute:
                 "max_num_results",
             ),
             (
-                _blob_dict(schema=STRICT_SCHEMA, provider="openai", model="gpt-4o"),
+                _blob_dict(
+                    schema=STRICT_SCHEMA, provider="openai", model=OPENAI_DEFAULT_MODEL
+                ),
                 "google-gcp",
             ),
             (

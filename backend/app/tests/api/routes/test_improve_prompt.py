@@ -60,6 +60,7 @@ from app.services.llm.providers.claude import STOP_REASON_COMPLETE
 from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import create_test_evaluation_dataset
 from app.tests.utils.utils import random_lower_string
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 _SERVICE = "app.services.evaluations.prompt_improvement"
 _ROUTE_VALIDATE = "app.api.routes.evaluations.evaluation.validate_callback_url"
@@ -187,7 +188,7 @@ def _make_config_with_instructions(
             provider="openai",
             type="text",
             params={
-                "model": "gpt-4o",
+                "model": OPENAI_DEFAULT_MODEL,
                 "temperature": 0.5,
                 "instructions": instructions,
                 "knowledge_base_ids": ["vs_abc123"],

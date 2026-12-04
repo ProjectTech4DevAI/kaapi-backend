@@ -62,6 +62,7 @@ from app.tests.utils.test_data import (
     create_test_evaluation_dataset,
 )
 from app.tests.utils.utils import random_lower_string
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def _api_error(resp_body: dict) -> str:
@@ -125,7 +126,7 @@ def _make_text_openai_config(db: Session, project_id: int) -> Config:
         completion=build_kaapi_completion_config(
             provider="openai",
             type="text",
-            params={"model": "gpt-4o-fast-eval-test", "temperature": 0.7},
+            params={"model": OPENAI_DEFAULT_MODEL, "temperature": 0.7},
         )
     )
     return create_test_config(
@@ -244,7 +245,7 @@ def _seed_response_chunk(
     chunk_index: int,
     results: list[dict[str, Any]],
     store: dict[str, list[dict[str, Any]]],
-    model: str = "gpt-4o",
+    model: str = OPENAI_DEFAULT_MODEL,
     raw_output_url: str | None = "__auto__",
 ) -> BatchJob:
     """Create a chunk BatchJob (+ its S3 partial) as a completed chunk would."""
@@ -524,7 +525,7 @@ def _fake_embedding_response():
 # run_response_chunk: one parallel responses chunk + idempotency
 
 
-def _kaapi_config_blob(model: str = "gpt-4o") -> ConfigBlob:
+def _kaapi_config_blob(model: str = OPENAI_DEFAULT_MODEL) -> ConfigBlob:
     return ConfigBlob(
         completion=build_kaapi_completion_config(
             provider="openai",
@@ -578,7 +579,7 @@ class TestRunResponseChunk:
         assert job.job_type == JOB_TYPE_EVALUATION_FAST_CHUNK
         assert job.config[CHUNK_CONFIG_RUN_ID] == eval_run.id
         assert job.config[CHUNK_CONFIG_INDEX] == 0
-        assert job.config["model"] == "gpt-4o"
+        assert job.config["model"] == OPENAI_DEFAULT_MODEL
         assert job.config["usage"]["total_tokens"] == 24
         assert job.raw_output_url == f"s3://bucket/responses_{eval_run.id}_0.json"
         assert len(_s3_store[job.raw_output_url]) == 2
@@ -987,7 +988,8 @@ def _fast_pipeline_mocks(_s3_store):
             "app.crud.evaluations.fast.update_traces_with_cosine_scores"
         ) as mock_update_traces,
         patch(
-            "app.crud.evaluations.fast.resolve_model_from_config", return_value="gpt-4o"
+            "app.crud.evaluations.fast.resolve_model_from_config",
+            return_value=OPENAI_DEFAULT_MODEL,
         ),
         patch("app.crud.evaluations.fast.attach_cost") as mock_attach_cost,
     ):

@@ -9,13 +9,14 @@ from app.tests.utils.test_data import (
     DECISION_CLASSIFICATION_CHOICES,
     DECISION_NOUL_CHOICES,
 )
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 PHOTO_URL = "https://example.com/media/classroom-photo.jpg"
 
 
 def _params(**overrides: object) -> dict[str, object]:
     return {
-        "model": "gpt-6-luna",
+        "model": OPENAI_DEFAULT_MODEL,
         "decision_type": "classification",
         "instructions": "Which label best describes this photo?",
         "choices": dict(DECISION_CLASSIFICATION_CHOICES),

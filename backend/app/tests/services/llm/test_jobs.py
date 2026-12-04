@@ -47,6 +47,7 @@ from app.services.llm.jobs import (
 )
 from app.tests.utils.utils import get_project
 from app.tests.utils.test_data import build_decision_config_blob, create_test_config
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
 
@@ -516,7 +517,7 @@ class TestExecuteJob:
         decision_response = DecisionCallResponse(
             response=DecisionLLMResponse(
                 provider_response_id="openai-decision-1",
-                model="gpt-6-luna",
+                model=OPENAI_DEFAULT_MODEL,
                 provider="openai",
                 output=DecisionOutput(
                     content=DecisionContent(
@@ -1378,7 +1379,7 @@ class TestExecuteJob:
                 provider="openai",
                 type="text",
                 params={
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.7,
                     "instructions": "You are a helpful assistant",
                 },
@@ -1425,7 +1426,7 @@ class TestExecuteJob:
                 provider="openai",
                 type="text",
                 params={
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.7,
                     "instructions": "You are a helpful assistant",
                 },
@@ -1477,7 +1478,7 @@ class TestExecuteJob:
                 provider="openai",
                 type="text",
                 params={
-                    "model": "gpt-5",  # Reasoning model
+                    "model": OPENAI_DEFAULT_MODEL,  # Reasoning model
                     "temperature": 0.7,  # This will be suppressed with warning
                 },
             )
@@ -1527,7 +1528,7 @@ class TestExecuteJob:
                 provider="openai",
                 type="text",
                 params={
-                    "model": "gpt-4o",  # Non-reasoning model
+                    "model": OPENAI_DEFAULT_MODEL,  # Non-reasoning model
                     "reasoning": "high",  # This will be suppressed with warning
                 },
             )
@@ -3166,7 +3167,7 @@ class TestResolveConfigBlob:
                 provider="openai",
                 type="text",
                 params={
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.8,
                     "instructions": "You are a helpful assistant",
                 },
@@ -3186,7 +3187,7 @@ class TestResolveConfigBlob:
         assert resolved_blob is not None
         assert isinstance(resolved_blob.completion, KaapiTextCompletionConfig)
         assert resolved_blob.completion.provider == "openai"
-        assert resolved_blob.completion.params.model == "gpt-4o"
+        assert resolved_blob.completion.params.model == OPENAI_DEFAULT_MODEL
         assert resolved_blob.completion.params.temperature == 0.8
         assert (
             resolved_blob.completion.params.instructions
@@ -3202,7 +3203,7 @@ class TestResolveConfigBlob:
             completion=NativeCompletionConfig(
                 provider="openai-native",
                 type="text",
-                params={"model": "gpt-4o", "temperature": 0.5},
+                params={"model": OPENAI_DEFAULT_MODEL, "temperature": 0.5},
             )
         )
         native_config = create_test_config(
@@ -3215,7 +3216,7 @@ class TestResolveConfigBlob:
                 provider="openai",
                 type="text",
                 params={
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.7,
                 },
             )
