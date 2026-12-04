@@ -537,7 +537,7 @@ class TestDecisionCall:
 
     def _post(self, client, headers, config: dict, query_input=PHOTO_INPUT, **extra):
         return client.post(
-            "api/v1/decision/call",
+            "api/v1/decisions/call",
             json={"query": {"input": query_input}, "config": config, **extra},
             headers=headers,
         )
@@ -635,7 +635,7 @@ class TestDecisionCall:
         self, client, user_api_key_header, decision_config, mock_schedule, query
     ):
         response = client.post(
-            "api/v1/decision/call",
+            "api/v1/decisions/call",
             json={
                 "query": query,
                 "config": {"id": str(decision_config.id), "version": 1},
@@ -699,7 +699,7 @@ class TestGetDecisionCall:
 
     def test_returns_the_decision(self, client, user_api_key_header, decision_job):
         response = client.get(
-            f"/api/v1/decision/call/{decision_job.id}", headers=user_api_key_header
+            f"/api/v1/decisions/call/{decision_job.id}", headers=user_api_key_header
         )
 
         assert response.status_code == 200, response.text
@@ -723,7 +723,7 @@ class TestGetDecisionCall:
         self, client, user_api_key_header, llm_job
     ):
         response = client.get(
-            f"/api/v1/decision/call/{llm_job.id}", headers=user_api_key_header
+            f"/api/v1/decisions/call/{llm_job.id}", headers=user_api_key_header
         )
 
         assert response.status_code == 404
