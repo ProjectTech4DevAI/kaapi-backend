@@ -1,14 +1,12 @@
 import json
 import logging
 import threading
-import uuid
 from collections.abc import Callable
 from functools import wraps
 from typing import Any
 
-from asgi_correlation_id import correlation_id
 from langfuse import Langfuse, LangfuseOtelSpanAttributes
-from langfuse._client.span import LangfuseGeneration, LangfuseSpan
+from langfuse._client.span import LangfuseSpan
 from langfuse.api.core.api_error import ApiError
 from opentelemetry.sdk.trace import TracerProvider
 
@@ -65,18 +63,6 @@ def _serialize(value: Any) -> str:
         return json.dumps(value, default=str)
     except (TypeError, ValueError):
         return str(value)
-
-
-def _to_usage_details(usage: dict[str, Any] | None) -> dict[str, int] | None:
-    """Convert a v2-style usage dict to the v4 ``usage_details`` (int-only) format.
-
-    v2 callers pass ``{"input", "output", "total", "unit": "TOKENS"}``; v4 expects
-    ``usage_details: dict[str, int]`` and has no ``unit`` field, so non-int values
-    (e.g. ``"TOKENS"``) are dropped.
-    """
-    if not usage:
-        return None
-    return {k: v for k, v in usage.items() if isinstance(v, int)}
 
 
 def set_trace_attributes(
@@ -144,160 +130,6 @@ def extract_response_output(
     return str(llm_output)
 
 
-class LangfuseTracer:
-    def __init__(
-        self,
-        credentials: dict | None = None,
-        session_id: str | None = None,
-        response_id: str | None = None,
-    ) -> None:
-        self.session_id = session_id or str(uuid.uuid4())
-        self.langfuse: Langfuse | None = None
-        self.trace: LangfuseSpan | None = None
-        self.generation: LangfuseGeneration | None = None
-        self._failed = False
-
-        has_credentials = (
-            credentials
-            and "public_key" in credentials
-            and "secret_key" in credentials
-            and "host" in credentials
-        )
-
-        if has_credentials:
-            try:
-                # v4 caches one client per public_key (thread-safe singleton); passing
-                # explicit creds keeps this multi-tenant. Never use bare get_client() —
-                # with multiple projects in-process it returns a disabled no-op client.
-                self.langfuse = Langfuse(
-                    public_key=credentials["public_key"],
-                    secret_key=credentials["secret_key"],
-                    host=credentials["host"],
-                    tracing_enabled=True,  # This ensures the client is active
-                    tracer_provider=get_langfuse_tracer_provider(),
-                )
-            except Exception as e:
-                logger.warning(
-                    f"[LangfuseTracer] Failed to initialize: {format_langfuse_error(e)}"
-                )
-                self._failed = True
-                return
-
-            if response_id:
-                try:
-                    traces = self.langfuse.api.trace.list(tags=response_id).data
-                    if traces:
-                        self.session_id = traces[0].session_id
-                except Exception as e:
-                    logger.debug(
-                        f"[LangfuseTracer] Session resume failed: {format_langfuse_error(e)}"
-                    )
-
-            logger.info(
-                f"[LangfuseTracer] Tracing enabled | session_id={self.session_id}"
-            )
-        else:
-            logger.warning("[LangfuseTracer] Tracing disabled - missing credentials")
-
-    def _langfuse_call(self, fn: Callable, *args: Any, **kwargs: Any) -> Any:
-        if self._failed:
-            return None
-        try:
-            return fn(*args, **kwargs)
-        except Exception as e:
-            logger.warning(
-                f"[LangfuseTracer] {getattr(fn, '__name__', 'operation')} failed: {format_langfuse_error(e)}"
-            )
-            self._failed = True
-            return None
-
-    def start_trace(
-        self,
-        name: str,
-        input: Any,
-        metadata: dict[str, Any] | None = None,
-        tags: list[str] | None = None,
-    ) -> None:
-        if self._failed or not self.langfuse:
-            return
-        metadata = metadata or {}
-        metadata["request_id"] = correlation_id.get() or "N/A"
-        self.trace = self._langfuse_call(
-            self.langfuse.start_observation,
-            as_type="span",
-            name=name,
-            input=input,
-            metadata=metadata,
-        )
-        if self.trace:
-            self._langfuse_call(
-                set_trace_attributes,
-                self.trace,
-                name=name,
-                input=input,
-                session_id=self.session_id,
-                tags=tags,
-            )
-
-    def start_generation(
-        self,
-        name: str,
-        input: Any,
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        if self._failed or not self.trace:
-            return
-        self.generation = self._langfuse_call(
-            self.trace.start_observation,
-            as_type="generation",
-            name=name,
-            input=input,
-            metadata=metadata or {},
-        )
-
-    def end_generation(
-        self,
-        output: dict[str, Any],
-        usage: dict[str, Any] | None = None,
-        model: str | None = None,
-    ) -> None:
-        if self._failed or not self.generation:
-            return
-        self._langfuse_call(
-            self.generation.update,
-            output=output,
-            usage_details=_to_usage_details(usage),
-            model=model,
-        )
-        self._langfuse_call(self.generation.end)
-
-    def update_trace(self, tags: list[str], output: dict[str, Any]) -> None:
-        if self._failed or not self.trace:
-            return
-        self._langfuse_call(set_trace_attributes, self.trace, tags=tags, output=output)
-        self._langfuse_call(self.trace.end)
-
-    def log_error(self, error_message: str, response_id: str | None = None) -> None:
-        if self._failed:
-            return
-        if self.generation:
-            self._langfuse_call(self.generation.update, output={"error": error_message})
-            self._langfuse_call(self.generation.end)
-        if self.trace:
-            self._langfuse_call(
-                set_trace_attributes,
-                self.trace,
-                tags=[response_id] if response_id else None,
-                output={"status": "failure", "error": error_message},
-            )
-            self._langfuse_call(self.trace.end)
-
-    def flush(self) -> None:
-        if self._failed or not self.langfuse:
-            return
-        self._langfuse_call(self.langfuse.flush)
-
-
 def observe_llm_execution(
     session_id: str | None = None,
     credentials: dict | None = None,
@@ -324,8 +156,9 @@ def observe_llm_execution(
                 return func(completion_config, query, **kwargs)
 
             try:
-                # See LangfuseTracer.__init__: explicit per-key client keeps this
-                # multi-tenant under v4's public_key-keyed client cache.
+                # v4 caches one client per public_key; passing explicit creds keeps
+                # this multi-tenant. Never use bare get_client() — with multiple
+                # projects in-process it returns a disabled no-op client.
                 langfuse = Langfuse(
                     public_key=credentials.get("public_key"),
                     secret_key=credentials.get("secret_key"),

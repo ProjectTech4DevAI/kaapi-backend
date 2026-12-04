@@ -81,10 +81,6 @@ TAG_DESCRIPTIONS: dict[str, str] = {
         "[**Deprecated**] OpenAI Assistant creation and management. This "
         "feature will be removed in a future version."
     ),
-    "Threads": (
-        "[**Deprecated**] Conversation thread management for assistants. This "
-        "feature will be removed in a future version."
-    ),
     "Users": (
         "User accounts: read, update or delete your own profile and change your "
         "password; superusers can also create users."
@@ -159,7 +155,6 @@ tag_groups = [
             "Assessment",
             "Assessment (Experimental)",
             "Assistants",
-            "Threads",
         ],
     },
     {
@@ -194,7 +189,7 @@ def customize_openapi_schema(openapi_schema: dict) -> dict:
     """
     openapi_schema = inject_component_schemas(openapi_schema)
     openapi_schema["x-tagGroups"] = tag_groups
-    deprecated_tags = ["Assistants", "Threads"]
+    deprecated_tags = ["Assistants"]
 
     for _, path_item in openapi_schema.get("paths", {}).items():
         for method, operation in path_item.items():
