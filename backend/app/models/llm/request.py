@@ -363,6 +363,12 @@ class QueryParams(SQLModel):
                 raise ValueError(f"{item.type} input must contain at least one file.")
             if any(not content.value.strip() for content in contents):
                 raise ValueError(f"{item.type} input value must not be empty.")
+        # prompt_template is not applied to list input, so blank-only text here stays blank.
+        if isinstance(self.input, list) and all(
+            isinstance(item, TextInput) and not item.content.value.strip()
+            for item in inputs
+        ):
+            raise ValueError("Text input must not be empty.")
         return self
 
 

@@ -236,6 +236,10 @@ class TestQueryParamsEmptyInput:
             {"type": "image", "content": {"value": "aGVsbG8="}},
             [{"type": "pdf", "content": [{"value": "aGVsbG8="}]}],
             {"type": "audio", "content": {"value": "aGVsbG8="}},
+            [
+                {"type": "image", "content": {"value": "aGVsbG8="}},
+                {"type": "text", "content": {"value": ""}},
+            ],
         ],
     )
     def test_accepts_input_with_content(self, input_value: object) -> None:
@@ -245,6 +249,10 @@ class TestQueryParamsEmptyInput:
         ("input_value", "message"),
         [
             ([], "Input must contain at least one item."),
+            (
+                [{"type": "text", "content": {"value": "  "}}],
+                "Text input must not be empty.",
+            ),
             (
                 {"type": "image", "content": {"value": "  "}},
                 "image input value must not be empty.",
