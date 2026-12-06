@@ -35,18 +35,21 @@ class GCSBucketProvider(BaseBucketProvider):
     @staticmethod
     def create_client(credentials: dict[str, Any]) -> GCSClient:
         """Build a signing-capable GCS client from the given credentials."""
-        credentials = credentials or {}
-        sa_info = credentials.get("sa_key")
-        gcs_bucket = credentials.get("gcs_bucket")
+        # Lazy: keeps the bucket registry importable without the LLM stack.
+        from app.services.llm.providers.google_gcp import resolve_gcp_credentials
+
+        resolved = resolve_gcp_credentials(credentials)
+        sa_info, gcs_bucket = resolved.sa_info, resolved.gcs_bucket
 
         if not sa_info:
             raise ValueError(
-                "GCS bucket provider requires a service-account key (sa_key) in "
-                "the credentials to sign URLs."
+                "GCS bucket provider requires a service-account key (sa_key), on "
+                "the credentials or in platform settings, to sign URLs."
             )
         if not gcs_bucket:
             raise ValueError(
-                "GCS bucket provider requires a gcs_bucket in the credentials."
+                "GCS bucket provider requires a gcs_bucket, on the credentials "
+                "or in platform settings."
             )
 
         logger.info(
@@ -54,9 +57,7 @@ class GCSBucketProvider(BaseBucketProvider):
         )
 
         creds = build_gcp_sa_credentials(sa_info)
-        storage_client = gcs.Client(
-            project=sa_info.get("project_id"), credentials=creds
-        )
+        storage_client = gcs.Client(project=resolved.project_id, credentials=creds)
         return GCSClient(storage_client=storage_client, default_bucket=gcs_bucket)
 
     @staticmethod

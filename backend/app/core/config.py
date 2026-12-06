@@ -110,14 +110,11 @@ class Settings(BaseSettings):
     # KMS key (ID, ARN, or alias) for credential encryption
     AWS_KMS_KEY_ID: str = ""
 
-    # GCP Vertex AI platform defaults. Used when a project does not register
-    # its own ``google`` credential row (BYOK is all-or-nothing — see the
-    # Provider.GOOGLE comment in app/core/providers.py).
-    GCP_VERTEX_API_KEY: str = ""
+    # GCP Vertex AI platform defaults. GCP_SA_KEY is the shared SA every NGO
+    # project authenticates with unless its ``google-gcp`` row brings an sa_key.
     GCP_VERTEX_LOCATION: str = ""
     GCP_PROJECT_ID: str = ""
-    # Filesystem path to the platform-default GCP service-account JSON.
-    # Used by the registry fallback when a project has no ``google`` row.
+    # Service-account JSON (string) for the platform SA.
     GCP_SA_KEY: str = ""
     GCS_AUDIO_BUCKET: str = ""
     # A batch can run for hours; sign attachment URLs for 24h so they don't expire mid-run.

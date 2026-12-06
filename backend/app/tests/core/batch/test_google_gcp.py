@@ -7,6 +7,7 @@ import pytest
 
 from app.core.batch.google_gcp import GoogleGCPBatchProvider, _parse_gs_uri
 from app.core.cloud.storage import CloudStorageError
+from app.core.config import settings
 
 _BUCKET = "test-bucket"
 
@@ -207,7 +208,6 @@ class TestFileIO:
 
 class TestFromCredentials:
     _CRED = {
-        "api_key": "test-key",
         "project_id": "proj",
         "location": "us-central1",
         "gcs_bucket": _BUCKET,
@@ -226,8 +226,30 @@ class TestFromCredentials:
         assert genai_client.call_args.kwargs["vertexai"] is True
         gcs_client.assert_called_once()
 
-    @pytest.mark.parametrize("drop", ["project_id", "location", "gcs_bucket", "sa_key"])
+    @pytest.mark.parametrize("drop", ["project_id", "gcs_bucket", "sa_key"])
     def test_missing_field_raises(self, drop):
         cred = {k: v for k, v in self._CRED.items() if k != drop}
-        with pytest.raises(ValueError, match=drop):
+        with (
+            patch.multiple(settings, GCP_SA_KEY="", GCS_AUDIO_BUCKET=""),
+            pytest.raises(ValueError, match=drop),
+        ):
             GoogleGCPBatchProvider.from_credentials(cred)
+
+    def test_project_id_only_uses_platform_sa_and_bucket(self):
+        platform_sa = {"type": "service_account", "project_id": "kaapi"}
+        with (
+            patch.multiple(
+                settings,
+                GCP_SA_KEY=json.dumps(platform_sa),
+                GCS_AUDIO_BUCKET="platform-bucket",
+            ),
+            patch("app.core.batch.google_gcp.build_gcp_sa_credentials") as build_creds,
+            patch("app.core.batch.google_gcp.genai.Client") as genai_client,
+            patch("app.core.batch.google_gcp.gcs.Client"),
+        ):
+            provider = GoogleGCPBatchProvider.from_credentials(
+                {"project_id": "ngo-proj"}
+            )
+        build_creds.assert_called_once_with(platform_sa)
+        assert genai_client.call_args.kwargs["project"] == "ngo-proj"
+        assert provider._bucket == "platform-bucket"

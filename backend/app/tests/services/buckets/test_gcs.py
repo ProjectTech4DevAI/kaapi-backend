@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.core.cloud.storage import CloudStorageError
+from app.core.config import settings
 from app.services.buckets.providers.gcs import (
     GCSBucketProvider,
     GCSClient,
@@ -44,13 +45,19 @@ class TestCreateClient:
         )
 
     def test_missing_sa_info_raises(self):
-        with pytest.raises(ValueError) as exc_info:
+        with (
+            patch.multiple(settings, GCP_SA_KEY=""),
+            pytest.raises(ValueError) as exc_info,
+        ):
             GCSBucketProvider.create_client({"gcs_bucket": "b"})
 
         assert "sa_key" in str(exc_info.value)
 
     def test_missing_bucket_raises(self):
-        with pytest.raises(ValueError) as exc_info:
+        with (
+            patch.multiple(settings, GCS_AUDIO_BUCKET=""),
+            pytest.raises(ValueError) as exc_info,
+        ):
             GCSBucketProvider.create_client({"sa_key": {"project_id": "p"}})
 
         assert "gcs_bucket" in str(exc_info.value)

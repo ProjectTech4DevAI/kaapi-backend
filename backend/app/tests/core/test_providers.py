@@ -7,7 +7,6 @@ from app.models.provider_credentials import GoogleGcpCredentials
 
 _SA_KEY = {"type": "service_account", "project_id": "proj"}
 _GCP_CRED = {
-    "api_key": "test-key",
     "project_id": "proj",
     "location": "us-central1",
     "gcs_bucket": "bucket",
@@ -29,6 +28,18 @@ def test_parse_provider_credentials_missing_fields():
         parse_provider_credentials("openai", {})
     assert "Missing required fields" in str(exc_info.value)
     assert "api_key" in str(exc_info.value)
+
+
+def test_parse_gcp_credentials_accepts_project_id_only():
+    creds = parse_provider_credentials("google-gcp", {"project_id": "ngo-proj"})
+    assert isinstance(creds, GoogleGcpCredentials)
+    assert creds.project_id == "ngo-proj"
+    assert creds.sa_key is None
+
+
+def test_parse_gcp_credentials_requires_project_id():
+    with pytest.raises(ValueError, match="project_id"):
+        parse_provider_credentials("google-gcp", {"sa_key": _SA_KEY})
 
 
 def test_parse_gcp_credentials_accepts_sa_key_object():

@@ -120,9 +120,11 @@ class TestGetLLMProvider:
             patch(
                 "app.services.llm.providers.google_gcp.genai.Client"
             ) as mock_genai_client,
+            patch(
+                "app.services.llm.providers.google_gcp.build_gcp_sa_credentials"
+            ) as mock_build,
         ):
             mock_get_creds.return_value = None
-            mock_settings.GCP_VERTEX_API_KEY = "platform-key"
             mock_settings.GCP_PROJECT_ID = "platform-project"
             mock_settings.GCP_VERTEX_LOCATION = "us-central1"
             mock_settings.GCS_AUDIO_BUCKET = "platform-bucket"
@@ -136,12 +138,13 @@ class TestGetLLMProvider:
             )
 
         assert isinstance(provider, GoogleGCPProvider)
-        # The platform SA stub has no private key, so it degrades to the API key.
-        assert mock_genai_client.call_args.kwargs["api_key"] == "platform-key"
+        kwargs = mock_genai_client.call_args.kwargs
+        assert kwargs["credentials"] is mock_build.return_value
+        assert kwargs["project"] == "platform-project"
         assert provider.client.genai is mock_genai_client.return_value
         assert provider.client.project_id == "platform-project"
         assert provider.client.gcs_bucket == "platform-bucket"
-        assert provider.client.sa_info is None
+        assert provider.client.sa_info == {"type": "service_account"}
 
     def test_get_llm_provider_google_gcp_raises_when_platform_credentials_missing(
         self, db: Session
@@ -155,7 +158,6 @@ class TestGetLLMProvider:
             patch("app.services.llm.providers.google_gcp.settings") as mock_settings,
         ):
             mock_get_creds.return_value = None
-            mock_settings.GCP_VERTEX_API_KEY = None
             mock_settings.GCP_PROJECT_ID = None
             mock_settings.GCP_VERTEX_LOCATION = None
             mock_settings.GCS_AUDIO_BUCKET = None

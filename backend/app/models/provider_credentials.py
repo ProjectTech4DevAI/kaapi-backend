@@ -60,11 +60,15 @@ class GoogleCredentials(ProviderCredentialsBase):
 
 
 class GoogleGcpCredentials(ProviderCredentialsBase):
-    api_key: str = Field(description="Google GCP API key")
-    project_id: str = Field(description="GCP project ID")
-    location: str = Field(description="GCP region/location")
-    sa_key: dict[str, JsonValue] = Field(description="Service account key JSON object")
-    gcs_bucket: str = Field(description="GCS bucket name")
+    """Only ``project_id`` is needed with the platform service account;
+    ``sa_key`` and the rest are for clients bringing their own GCP project."""
+
+    project_id: str = Field(description="GCP project ID billed for usage")
+    location: str | None = Field(default=None, description="GCP region/location")
+    sa_key: dict[str, JsonValue] | None = Field(
+        default=None, description="Service account key JSON object"
+    )
+    gcs_bucket: str | None = Field(default=None, description="GCS bucket name")
 
 
 class WebhookSecretCredentials(ProviderCredentialsBase):
