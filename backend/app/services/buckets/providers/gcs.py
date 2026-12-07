@@ -16,11 +16,18 @@ GCS_URI_SCHEME = "gs"
 
 
 class GCSClient:
-    # default_bucket carried for parity with the credential row; signing derives
-    # the bucket from each URI.
-    def __init__(self, storage_client: gcs.Client, default_bucket: str | None):
+    # Signing derives the bucket from each URI. On the shared platform SA it is
+    # confined to default_bucket, else any tenant could sign any object that SA
+    # can read; a BYO SA may sign anything its own key can read.
+    def __init__(
+        self,
+        storage_client: gcs.Client,
+        default_bucket: str | None,
+        restrict_to_default_bucket: bool = False,
+    ):
         self.storage_client = storage_client
         self.default_bucket = default_bucket
+        self.restrict_to_default_bucket = restrict_to_default_bucket
 
 
 class GCSBucketProvider(BaseBucketProvider):
@@ -58,7 +65,11 @@ class GCSBucketProvider(BaseBucketProvider):
 
         creds = build_gcp_sa_credentials(sa_info)
         storage_client = gcs.Client(project=resolved.project_id, credentials=creds)
-        return GCSClient(storage_client=storage_client, default_bucket=gcs_bucket)
+        return GCSClient(
+            storage_client=storage_client,
+            default_bucket=gcs_bucket,
+            restrict_to_default_bucket=not resolved.is_byo,
+        )
 
     @staticmethod
     def _parse_gcs_uri(uri: str) -> tuple[str, str]:
@@ -78,6 +89,18 @@ class GCSBucketProvider(BaseBucketProvider):
             )
         expires_in = min(expires_in, self.MAX_SIGNED_URL_EXPIRY)
         bucket_name, key = self._parse_gcs_uri(uri)
+        if (
+            self.client.restrict_to_default_bucket
+            and bucket_name != self.client.default_bucket
+        ):
+            logger.warning(
+                f"[GCSBucketProvider.get_signed_url] Refused bucket outside the "
+                f"platform bucket | bucket={bucket_name}"
+            )
+            raise ValueError(
+                f"[KAAPI] Cannot sign '{uri}': only gs://{self.client.default_bucket} "
+                f"is allowed without your own sa_key (code: 403)"
+            )
 
         try:
             blob = self.client.storage_client.bucket(bucket_name).blob(key)

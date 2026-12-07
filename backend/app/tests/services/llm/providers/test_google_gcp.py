@@ -244,6 +244,26 @@ class TestCreateClient:
         assert mock_client.call_args.kwargs["project"] == "sa-proj"
         assert c.project_id == "sa-proj"
 
+    @pytest.mark.parametrize("sa_key", [{}, "not-json", "{broken"])
+    def test_unparseable_byok_sa_raises_instead_of_using_platform_sa(self, sa_key):
+        with (
+            platform_settings(GCP_SA_KEY=json.dumps(SA_INFO)),
+            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
+            pytest.raises(ValueError, match="sa_key must be a service-account"),
+        ):
+            GoogleGCPProvider.create_client({"project_id": "ngo", "sa_key": sa_key})
+        mock_client.assert_not_called()
+
+    def test_byok_sa_never_gets_platform_bucket(self):
+        with (
+            platform_settings(GCS_AUDIO_BUCKET="platform-bucket"),
+            patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
+            patch(f"{GCP_MODULE}.genai.Client"),
+        ):
+            c = GoogleGCPProvider.create_client({"sa_key": SA_INFO})
+
+        assert c.gcs_bucket is None
+
     def test_location_defaults_to_global(self):
         with (
             platform_settings(),

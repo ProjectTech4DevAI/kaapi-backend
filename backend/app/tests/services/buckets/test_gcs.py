@@ -62,6 +62,32 @@ class TestCreateClient:
 
         assert "gcs_bucket" in str(exc_info.value)
 
+    def test_platform_sa_is_restricted_to_platform_bucket(self):
+        with (
+            patch.multiple(
+                settings,
+                GCP_SA_KEY='{"project_id": "kaapi"}',
+                GCS_AUDIO_BUCKET="platform-bucket",
+            ),
+            patch("app.services.buckets.providers.gcs.build_gcp_sa_credentials"),
+            patch("app.services.buckets.providers.gcs.gcs.Client"),
+        ):
+            client = GCSBucketProvider.create_client({"project_id": "ngo"})
+
+        assert client.default_bucket == "platform-bucket"
+        assert client.restrict_to_default_bucket is True
+
+    def test_byok_sa_is_not_restricted(self):
+        with (
+            patch("app.services.buckets.providers.gcs.build_gcp_sa_credentials"),
+            patch("app.services.buckets.providers.gcs.gcs.Client"),
+        ):
+            client = GCSBucketProvider.create_client(
+                {"sa_key": {"project_id": "p"}, "gcs_bucket": "b"}
+            )
+
+        assert client.restrict_to_default_bucket is False
+
 
 class TestParseGcsUri:
     def test_parses_bucket_and_key(self):
@@ -112,6 +138,23 @@ class TestGetSignedUrl:
         provider, _ = _make_provider()
         with pytest.raises(ValueError, match="at least 1 second"):
             provider.get_signed_url("gs://my-bucket/key.wav", expires_in=0)
+
+    def test_restricted_client_refuses_other_buckets(self):
+        provider, blob = _make_provider()
+        provider.client.restrict_to_default_bucket = True
+
+        with pytest.raises(ValueError, match="code: 403"):
+            provider.get_signed_url("gs://other-tenant/secret.wav", expires_in=60)
+        blob.generate_signed_url.assert_not_called()
+
+    def test_restricted_client_signs_its_own_bucket(self):
+        provider, blob = _make_provider()
+        provider.client.restrict_to_default_bucket = True
+        blob.generate_signed_url.return_value = "https://signed.example/obj"
+
+        assert provider.get_signed_url("gs://b/key.wav", expires_in=60) == (
+            "https://signed.example/obj"
+        )
 
     def test_signing_failure_raises_cloud_storage_error(self):
         provider, blob = _make_provider()

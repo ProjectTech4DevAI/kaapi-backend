@@ -75,6 +75,7 @@ class ResolvedGcpCredentials(NamedTuple):
     project_id: str | None
     location: str
     gcs_bucket: str | None
+    is_byo: bool
 
 
 def resolve_gcp_credentials(
@@ -84,15 +85,27 @@ def resolve_gcp_credentials(
 
     Default onboarding stores only ``project_id``: the shared platform SA
     authenticates and Vertex bills the NGO's own project. A row with its own
-    ``sa_key`` (BYO infra) never mixes with the platform SA or project, else a
-    BYO key could bill Kaapi's project or vice versa.
+    ``sa_key`` (BYO infra) never mixes with the platform SA, project or bucket,
+    else a BYO key could bill Kaapi's project or vice versa.
     """
     credentials = credentials or {}
-    byo_sa = _parse_sa_info(credentials.get("sa_key"))
+    # Presence, not parseability, decides BYO: a broken BYO key must fail
+    # loudly rather than silently run on the platform SA.
+    is_byo = credentials.get("sa_key") is not None
 
-    if byo_sa:
-        sa_info = byo_sa
-        project_id = credentials.get("project_id") or byo_sa.get("project_id")
+    if is_byo:
+        sa_info = _parse_sa_info(credentials["sa_key"])
+        if not sa_info:
+            logger.warning(
+                "[resolve_gcp_credentials] BYO sa_key is not a service-account "
+                "JSON object"
+            )
+            raise ValueError(
+                "[KAAPI] google-gcp sa_key must be a service-account JSON object "
+                "(code: 400)"
+            )
+        project_id = credentials.get("project_id") or sa_info.get("project_id")
+        gcs_bucket = credentials.get("gcs_bucket")
     else:
         sa_info = _parse_sa_info(settings.GCP_SA_KEY)
         project_id = (
@@ -100,6 +113,7 @@ def resolve_gcp_credentials(
             or settings.GCP_PROJECT_ID
             or (sa_info or {}).get("project_id")
         )
+        gcs_bucket = credentials.get("gcs_bucket") or settings.GCS_AUDIO_BUCKET
 
     return ResolvedGcpCredentials(
         sa_info=sa_info,
@@ -107,7 +121,8 @@ def resolve_gcp_credentials(
         location=credentials.get("location")
         or settings.GCP_VERTEX_LOCATION
         or DEFAULT_VERTEX_LOCATION,
-        gcs_bucket=credentials.get("gcs_bucket") or settings.GCS_AUDIO_BUCKET or None,
+        gcs_bucket=gcs_bucket or None,
+        is_byo=is_byo,
     )
 
 
@@ -145,15 +160,24 @@ class GoogleGCPProvider(BaseProvider):
         location, gcs_bucket = resolved.location, resolved.gcs_bucket
 
         if not sa_info or not project_id:
+            logger.warning(
+                f"[create_client] google-gcp credentials missing | "
+                f"has_sa={bool(sa_info)}, project_id={project_id}"
+            )
             raise ValueError(
-                "Google GCP credentials missing: provide project_id (platform "
-                "service account) or sa_key, on the project credentials or in "
-                "platform settings."
+                "[KAAPI] Google GCP credentials missing: provide project_id "
+                "(platform service account) or sa_key, on the project credentials "
+                "or in platform settings (code: 400)"
             )
         try:
             sa_credentials = build_gcp_sa_credentials(sa_info)
         except (ValueError, KeyError) as e:
-            raise ValueError(f"Google GCP sa_key is malformed: {e}") from e
+            logger.warning(
+                f"[create_client] google-gcp sa_key is malformed | error={e}"
+            )
+            raise ValueError(
+                f"[KAAPI] Google GCP sa_key is malformed: {e} (code: 400)"
+            ) from e
 
         genai_client = genai.Client(
             vertexai=True,
@@ -168,7 +192,7 @@ class GoogleGCPProvider(BaseProvider):
 
         logger.info(
             f"[create_client] google-gcp creds | "
-            f"source={'byok' if (credentials or {}).get('sa_key') else 'platform'}, "
+            f"source={'byok' if resolved.is_byo else 'platform'}, "
             f"project_id={project_id}, location={location}"
         )
         return GoogleGCPClient(
