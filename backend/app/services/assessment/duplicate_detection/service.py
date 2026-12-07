@@ -1,8 +1,13 @@
 """Duplicate-detection job: load, run both checks, store the results, deliver them."""
 
 import logging
+import re
+from datetime import datetime
+from typing import Any
 from uuid import UUID
 
+import redis
+import sentry_sdk
 from asgi_correlation_id import correlation_id
 from fastapi import HTTPException
 from opentelemetry import context as otel_context
@@ -12,13 +17,14 @@ from pydantic import JsonValue, ValidationError
 from sqlmodel import Session
 
 from app.celery.utils import start_duplicate_detection
+from app.core.config import settings
 from app.core.db import engine
 from app.core.telemetry import suppress_http_instrumentation
 from app.core.telemetry.constants import TENANT_ORG_ID, TENANT_PROJECT_ID
 from app.crud.assessment import api
 from app.crud.assessment import duplicate_detection as crud
 from app.crud.config import ConfigVersionCrud
-from app.crud.credentials import get_provider_credential
+from app.crud.credentials import get_credential_updated_at, get_provider_credential
 from app.models.assessment import Assessment, AssessmentRun, AssessmentStatus
 from app.models.assessment.duplicate_detection import (
     DetectionErrors,
@@ -42,6 +48,87 @@ from app.utils import send_callback, validate_callback_url
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
+
+_redis: redis.Redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+# Errors from the client's own Google GCP account (Gemini, Vertex RAG) carry these prefixes.
+_CLIENT_ERROR_PREFIXES = ("[GOOGLE_GCP]", "[VERTEX]")
+_ERROR_CODE = re.compile(r"\(code: ([^)]+)\)")
+
+# Per worker process. A credential is kept with its row's updated_at, so a rotated key is re-read on the next job.
+_credentials: dict[tuple[int, int, str], tuple[datetime, dict[str, Any]]] = {}
+# Each detector with the credential it was built from, so a rotated SA key gets a new client.
+_detectors: dict[tuple[int, int], tuple[dict[str, Any] | None, DuplicateDetector]] = {}
+
+
+def _cached_credential(
+    *, session: Session, org_id: int, project_id: int, provider: str
+) -> dict[str, Any] | None:
+    """A project's decrypted credential; decrypted again only when its row has changed since."""
+    key = (org_id, project_id, provider)
+    updated_at = get_credential_updated_at(
+        session=session, org_id=org_id, project_id=project_id, provider=provider
+    )
+
+    if updated_at is None:
+        _credentials.pop(key, None)
+        return None
+
+    cached = _credentials.get(key)
+    if cached and cached[0] == updated_at:
+        return cached[1]
+
+    value = get_provider_credential(
+        session=session, org_id=org_id, project_id=project_id, provider=provider
+    )
+    if not isinstance(value, dict):
+        return None
+
+    _credentials[key] = (updated_at, value)
+    return value
+
+
+def _detector_for(
+    *, org_id: int, project_id: int, credentials: dict[str, Any] | None
+) -> DuplicateDetector:
+    """One detector per project per worker, rebuilt when the project's SA key changes."""
+    key = (org_id, project_id)
+    cached = _detectors.get(key)
+
+    if cached and cached[0] is credentials:
+        return cached[1]
+
+    # The replaced detector is not closed: a job still running may be using it.
+    detector = DuplicateDetector(DuplicateDetector.create_client(credentials or {}))
+    _detectors[key] = (credentials, detector)
+
+    return detector
+
+
+def _config_blob(
+    *, session: Session, run: AssessmentRun, project_id: int
+) -> AssessmentConfigBlob:
+    """The run's config version, from Redis when cached; a saved version never changes."""
+    key = f"dedup:config:{project_id}:{run.config_id}:{run.config_version}"
+
+    try:
+        cached = _redis.get(key)
+        if isinstance(cached, str):
+            return AssessmentConfigBlob.model_validate_json(cached)
+    except redis.RedisError:
+        logger.warning(
+            f"[_config_blob] Redis read failed, using the database | key: {key}",
+            exc_info=True,
+        )
+
+    blob = api.get_config_blob(session=session, execution=run, project_id=project_id)
+
+    try:
+        _redis.set(key, blob.model_dump_json())
+    except redis.RedisError:
+        logger.warning(f"[_config_blob] Redis write failed | key: {key}", exc_info=True)
+
+    return blob
 
 
 def _to_public(
@@ -232,6 +319,40 @@ def _store(
     return status
 
 
+def _report_detection_errors(
+    *, assessment: Assessment, errors: DetectionErrors
+) -> None:
+    """Raise each failed check as a Sentry issue, labelled client side (their GCP account) or Kaapi side."""
+    for level, error in (
+        (DetectionLevel.STRICT, errors.strict),
+        (DetectionLevel.LENIENT, errors.lenient),
+    ):
+        if not error:
+            continue
+
+        side = "Client" if error.startswith(_CLIENT_ERROR_PREFIXES) else "Kaapi"
+        match = _ERROR_CODE.search(error)
+        code = match.group(1) if match else "unknown"
+
+        with sentry_sdk.new_scope() as scope:
+            scope.set_tag("duplicate_detection.error_side", side.lower())
+            scope.set_tag("duplicate_detection.error_code", code)
+            scope.set_tag(TENANT_ORG_ID, str(assessment.organization_id))
+            scope.set_tag(TENANT_PROJECT_ID, str(assessment.project_id))
+            # One issue per org, side and code, so a quota burst does not open an issue per job.
+            scope.fingerprint = [
+                "duplicate-detection",
+                side,
+                code,
+                str(assessment.organization_id),
+            ]
+            logger.error(
+                f"[_report_detection_errors] {side} side error (code: {code}) | "
+                f"org: {assessment.organization_id}, project: {assessment.project_id}, "
+                f"level: {level}, assessment_id: {assessment.id}, error: {error}"
+            )
+
+
 def _deliver(
     *,
     assessment_id: UUID,
@@ -306,7 +427,7 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
             for run in api.list_executions(session=session, assessment_id=assessment_id)
         }
 
-        webhook = get_provider_credential(
+        webhook = _cached_credential(
             session=session,
             org_id=organization_id,
             project_id=project_id,
@@ -315,13 +436,11 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
 
         try:
             blobs = {
-                level: api.get_config_blob(
-                    session=session, execution=run, project_id=project_id
-                )
+                level: _config_blob(session=session, run=run, project_id=project_id)
                 for level, run in runs.items()
             }
 
-            credentials = get_provider_credential(
+            credentials = _cached_credential(
                 session=session,
                 org_id=organization_id,
                 project_id=project_id,
@@ -331,16 +450,16 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
             # Ends the read transaction so the connection is free during the provider calls.
             session.commit()
 
-            detector = DuplicateDetector(DuplicateDetector.create_client(credentials))
+            detector = _detector_for(
+                org_id=organization_id, project_id=project_id, credentials=credentials
+            )
 
-            try:
-                result = detector.detect(
-                    query=request["query"],
-                    strict=blobs[DetectionLevel.STRICT],
-                    lenient=blobs[DetectionLevel.LENIENT],
-                )
-            finally:
-                detector.close()
+            result = detector.detect(
+                query=request["query"],
+                strict=blobs[DetectionLevel.STRICT],
+                lenient=blobs[DetectionLevel.LENIENT],
+            )
+            _report_detection_errors(assessment=assessment, errors=result.errors)
 
         # Any failure still becomes a stored FAILED result and a webhook, so the caller is never left waiting.
         except Exception as exc:
