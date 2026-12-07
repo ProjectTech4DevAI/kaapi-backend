@@ -9,7 +9,13 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.core.config import settings
+from app.core.feature_flags import FeatureFlag
 from app.crud.assessment import api
+from app.crud.feature_flag import (
+    create_feature_flag,
+    get_feature_flag,
+    update_feature_flag,
+)
 from app.models.assessment import (
     Assessment,
     AssessmentMethod,
@@ -90,6 +96,24 @@ def _body(strict: dict, lenient: dict, **overrides) -> dict:
     }
     body.update(overrides)
     return body
+
+
+@pytest.fixture(autouse=True)
+def duplicate_detection_enabled(
+    db: Session, user_api_key: TestAuthContext, superuser_api_key: TestAuthContext
+) -> None:
+    """The route is gated by the DUPLICATE_DETECTION flag; enable it for both test projects."""
+    for auth in (user_api_key, superuser_api_key):
+        scope = {
+            "session": db,
+            "key": FeatureFlag.DUPLICATE_DETECTION.value,
+            "organization_id": auth.organization_id,
+            "project_id": auth.project_id,
+        }
+        if get_feature_flag(**scope) is None:
+            create_feature_flag(**scope, enabled=True)
+        else:
+            update_feature_flag(**scope, enabled=True)
 
 
 @pytest.fixture

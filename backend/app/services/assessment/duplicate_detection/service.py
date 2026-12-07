@@ -49,7 +49,13 @@ from app.utils import send_callback, validate_callback_url
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
-_redis: redis.Redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
+# Timeouts so a hung Redis fails fast into the database fallback instead of stalling the job.
+_redis: redis.Redis = redis.from_url(
+    settings.REDIS_URL,
+    decode_responses=True,
+    socket_timeout=settings.DEDUP_REDIS_TIMEOUT_SECONDS,
+    socket_connect_timeout=settings.DEDUP_REDIS_TIMEOUT_SECONDS,
+)
 
 # Errors from the client's own Google GCP account (Gemini, Vertex RAG) carry these prefixes.
 _CLIENT_ERROR_PREFIXES = ("[GOOGLE_GCP]", "[VERTEX]")
@@ -115,9 +121,10 @@ def _config_blob(
         cached = _redis.get(key)
         if isinstance(cached, str):
             return AssessmentConfigBlob.model_validate_json(cached)
-    except redis.RedisError:
+    # A value cached before a config schema change no longer validates; re-read and overwrite it.
+    except (redis.RedisError, ValidationError):
         logger.warning(
-            f"[_config_blob] Redis read failed, using the database | key: {key}",
+            f"[_config_blob] Redis read failed or cached value is stale, using the database | key: {key}",
             exc_info=True,
         )
 
