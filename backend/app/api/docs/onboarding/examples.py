@@ -14,7 +14,10 @@ ONBOARDING_CREATE_EXAMPLES: Examples = {
             "email": "jane.doe@example.com",
             "password": "ChangeMe123!",
             "user_name": "Jane Doe",
-            "credentials": [{"openai": {"api_key": "sk-proj-xxxxxxxx"}}],
+            "credentials": [
+                {"openai": {"api_key": "sk-proj-xxxxxxxx"}},
+                {"google-gcp": {"project_id": "kaapi-client-acme"}},
+            ],
         },
     ),
 }

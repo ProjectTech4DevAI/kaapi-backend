@@ -20,6 +20,33 @@ CREDENTIALS_CREATE_EXAMPLES: Examples = {
             },
         },
     ),
+    "google_gcp_platform": (
+        "Google GCP on the platform service account (bills this GCP project)",
+        {
+            "is_active": True,
+            "credential": {"google-gcp": {"project_id": "kaapi-client-acme"}},
+        },
+    ),
+    "google_gcp_byo": (
+        "Google GCP with your own service account and bucket",
+        {
+            "is_active": True,
+            "credential": {
+                "google-gcp": {
+                    "project_id": "acme-gcp-project",
+                    "location": "us-central1",
+                    "gcs_bucket": "acme-kaapi-bucket",
+                    "sa_key": {
+                        "type": "service_account",
+                        "project_id": "acme-gcp-project",
+                        "private_key_id": "xxxxxxxx",
+                        "private_key": "-----BEGIN PRIVATE KEY-----\nxxxxxxxx\n-----END PRIVATE KEY-----\n",
+                        "client_email": "kaapi@acme-gcp-project.iam.gserviceaccount.com",
+                    },
+                }
+            },
+        },
+    ),
 }
 
 CREDENTIALS_UPDATE_EXAMPLES: Examples = {
