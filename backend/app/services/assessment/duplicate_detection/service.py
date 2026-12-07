@@ -14,6 +14,7 @@ from sqlmodel import Session
 from app.celery.utils import start_duplicate_detection
 from app.core.db import engine
 from app.core.telemetry import suppress_http_instrumentation
+from app.core.telemetry.constants import TENANT_ORG_ID, TENANT_PROJECT_ID
 from app.crud.assessment import api
 from app.crud.assessment import duplicate_detection as crud
 from app.crud.config import ConfigVersionCrud
@@ -207,8 +208,8 @@ def _store(
 
     span.set_attribute("duplicate_detection.assessment_id", str(assessment.id))
     span.set_attribute("duplicate_detection.status", status)
-    span.set_attribute("kaapi.organization_id", assessment.organization_id)
-    span.set_attribute("kaapi.project_id", assessment.project_id)
+    span.set_attribute(TENANT_ORG_ID, str(assessment.organization_id))
+    span.set_attribute(TENANT_PROJECT_ID, str(assessment.project_id))
 
     crud.save_result(
         session=session,

@@ -100,12 +100,14 @@ class ChainBlock:
         context: ChainContext,
         include_provider_raw_response: bool = False,
         conversation: ConversationConfig | None = None,
+        reply_language: str | None = None,
     ):
         self._config = config
         self._index = index
         self._context = context
         self._include_provider_raw_response = include_provider_raw_response
         self._conversation = conversation
+        self._reply_language = reply_language
 
     def execute(self, query: QueryParams) -> BlockResult:
         """Execute this block and return the result."""
@@ -127,6 +129,7 @@ class ChainBlock:
             include_provider_raw_response=self._include_provider_raw_response,
             chain_id=self._context.chain_id,
             detected_language=self._context.detected_language,
+            reply_language=self._reply_language,
         )
 
 
