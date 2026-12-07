@@ -1,21 +1,19 @@
 """Tests for the duplicate-detection endpoint, its job runner and its detector."""
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+import redis
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.core.config import settings
 from app.core.feature_flags import FeatureFlag
 from app.crud.assessment import api
-from app.crud.feature_flag import (
-    create_feature_flag,
-    get_feature_flag,
-    update_feature_flag,
-)
+from app.crud.feature_flag import create_feature_flag
 from app.models.assessment import (
     Assessment,
     AssessmentMethod,
@@ -104,16 +102,13 @@ def duplicate_detection_enabled(
 ) -> None:
     """The route is gated by the DUPLICATE_DETECTION flag; enable it for both test projects."""
     for auth in (user_api_key, superuser_api_key):
-        scope = {
-            "session": db,
-            "key": FeatureFlag.DUPLICATE_DETECTION.value,
-            "organization_id": auth.organization_id,
-            "project_id": auth.project_id,
-        }
-        if get_feature_flag(**scope) is None:
-            create_feature_flag(**scope, enabled=True)
-        else:
-            update_feature_flag(**scope, enabled=True)
+        create_feature_flag(
+            session=db,
+            key=FeatureFlag.DUPLICATE_DETECTION.value,
+            organization_id=auth.organization_id,
+            project_id=auth.project_id,
+            enabled=True,
+        )
 
 
 @pytest.fixture
@@ -888,3 +883,156 @@ class TestDetect:
             "strict": None,
             "lenient": "lenient broke",
         }
+
+
+class TestMockProviderCalls:
+    @pytest.fixture(autouse=True)
+    def mocked(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "DEDUP_MOCK_PROVIDER_CALLS", True)
+        with patch(f"{DETECTOR}.time.sleep") as sleep:
+            yield sleep
+
+    def test_search_returns_mock_entries_without_calling_vertex(self, detector) -> None:
+        found, error = detector.search(["projects/p/locations/l/ragCorpora/1"], "q", 2)
+
+        assert (found, error) == (["Mock corpus entry 1", "Mock corpus entry 2"], None)
+        detector.http.post.assert_not_called()
+
+    def test_strict_cites_the_first_mock_entry_without_calling_the_model(
+        self, detector, mocked
+    ) -> None:
+        detector.execute = lambda **_: pytest.fail("the model must not be called")
+
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+
+        assert error is None
+        assert verdict.model_dump() == {
+            "is_duplicate": True,
+            "citation": "Mock corpus entry 1",
+        }
+        mocked.assert_called_once()
+
+    def test_lenient_scores_the_first_mock_entry_highest(self, detector) -> None:
+        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
+
+        assert error is None
+        assert [match.model_dump() for match in matches] == [
+            {"score": 5, "citation": "Mock corpus entry 1"}
+        ]
+
+
+class TestCredentialCache:
+    @pytest.fixture(autouse=True)
+    def service(self):
+        from app.services.assessment.duplicate_detection import service
+
+        service._credentials.clear()
+        yield service
+        service._credentials.clear()
+
+    def _read(self, service):
+        return service._cached_credential(
+            session=None, org_id=1, project_id=1, provider="google-gcp"
+        )
+
+    def test_a_credential_is_decrypted_again_only_when_its_row_changes(
+        self, service
+    ) -> None:
+        first, changed = datetime(2026, 1, 1), datetime(2026, 1, 2)
+
+        with (
+            patch.object(
+                service,
+                "get_credential_updated_at",
+                side_effect=[first, first, changed],
+            ),
+            patch.object(
+                service,
+                "get_provider_credential",
+                side_effect=[{"key": "old"}, {"key": "new"}],
+            ) as decrypt,
+        ):
+            values = [self._read(service) for _ in range(3)]
+
+        assert values == [{"key": "old"}, {"key": "old"}, {"key": "new"}]
+        assert decrypt.call_count == 2
+
+    def test_a_credential_that_is_not_an_object_is_none(self, service) -> None:
+        with (
+            patch.object(
+                service, "get_credential_updated_at", return_value=datetime(2026, 1, 1)
+            ),
+            patch.object(service, "get_provider_credential", return_value="raw"),
+        ):
+            assert self._read(service) is None
+
+
+class _FakeRedis:
+    """Dict-backed stand-in for the worker's Redis client; can fail every call."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.store: dict[str, str] = {}
+        self.fail = fail
+
+    def get(self, key: str) -> str | None:
+        if self.fail:
+            raise redis.RedisError("down")
+        return self.store.get(key)
+
+    def set(self, key: str, value: str) -> None:
+        if self.fail:
+            raise redis.RedisError("down")
+        self.store[key] = value
+
+
+class TestConfigBlobCache:
+    @pytest.fixture
+    def strict_run(self, db: Session, user_api_key: TestAuthContext) -> AssessmentRun:
+        job_id = _seed_job(db, user_api_key, AssessmentStatus.PENDING)
+        return _runs(db, job_id)["strict"]
+
+    def _blob(self, db: Session, run: AssessmentRun, auth: TestAuthContext):
+        from app.services.assessment.duplicate_detection import service
+
+        return service._config_blob(session=db, run=run, project_id=auth.project_id)
+
+    def test_a_cached_version_is_read_from_redis(
+        self, db: Session, user_api_key, strict_run
+    ) -> None:
+        fake = _FakeRedis()
+
+        with patch(f"{SERVICE}._redis", fake):
+            first = self._blob(db, strict_run, user_api_key)
+            with patch(
+                f"{SERVICE}.api.get_config_blob",
+                side_effect=AssertionError("the database must not be read"),
+            ):
+                second = self._blob(db, strict_run, user_api_key)
+
+        assert second == first
+        assert len(fake.store) == 1
+
+    def test_a_stale_cached_value_is_replaced_from_the_database(
+        self, db: Session, user_api_key, strict_run
+    ) -> None:
+        fake = _FakeRedis()
+
+        with patch(f"{SERVICE}._redis", fake):
+            expected = self._blob(db, strict_run, user_api_key)
+            [key] = fake.store
+            fake.store[key] = '{"stale": true}'
+
+            blob = self._blob(db, strict_run, user_api_key)
+
+        assert blob == expected
+        assert AssessmentConfigBlob.model_validate_json(fake.store[key]) == expected
+
+    def test_a_redis_failure_falls_back_to_the_database(
+        self, db: Session, user_api_key, strict_run
+    ) -> None:
+        with patch(f"{SERVICE}._redis", _FakeRedis(fail=True)):
+            blob = self._blob(db, strict_run, user_api_key)
+
+        assert blob == api.get_config_blob(
+            session=db, execution=strict_run, project_id=user_api_key.project_id
+        )
