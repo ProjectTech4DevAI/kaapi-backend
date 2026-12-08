@@ -8,6 +8,8 @@ from celery.signals import (
     task_prerun,
     worker_init,
     worker_process_init,
+    worker_process_shutdown,
+    worker_shutdown,
 )
 from kombu import Exchange, Queue
 
@@ -70,9 +72,11 @@ def _initialize_worker_observability() -> None:
         setup_telemetry(service_name="kaapi-celery")
 
         if not _flush_hook_registered:
-
-            @task_postrun.connect(weak=False)
-            def _flush_otel_after_task(**_: object) -> None:
+            # Flushing per task held each task's slot for the Sentry round-trip, capping throughput.
+            @worker_process_shutdown.connect(weak=False)
+            @worker_shutdown.connect(weak=False)
+            def _flush_otel_on_shutdown(**_: object) -> None:
+                """Flush pending spans before a worker process exits (prefork child or main process)."""
                 flush_telemetry()
 
             _flush_hook_registered = True
@@ -157,6 +161,7 @@ def initialize_worker(**_) -> None:
     _initialize_worker_observability()
 
     # Children inherit this import; per-child cold imports caused SIGKILL loops (#1356)
+    import app.services.assessment.duplicate_detection.service  # noqa: F401
     import app.services.llm.jobs  # noqa: F401
 
 
@@ -173,6 +178,8 @@ celery_app = Celery(
 # Define exchanges and queues with priority
 DEFAULT_QUEUE = "default"
 EVALUATIONS_QUEUE = "evaluations"
+# Its own queue, so its backlog drives its own worker service's scaling and a burst cannot delay default tasks.
+DEDUP_QUEUE = "dedup"
 
 default_exchange = Exchange("default", type="direct")
 
@@ -192,6 +199,12 @@ celery_app.conf.update(
             EVALUATIONS_QUEUE,
             exchange=default_exchange,
             routing_key=EVALUATIONS_QUEUE,
+            queue_arguments={"x-max-priority": 10},
+        ),
+        Queue(
+            DEDUP_QUEUE,
+            exchange=default_exchange,
+            routing_key=DEDUP_QUEUE,
             queue_arguments={"x-max-priority": 10},
         ),
     ),

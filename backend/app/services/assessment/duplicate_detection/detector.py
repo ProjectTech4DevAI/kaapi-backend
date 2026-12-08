@@ -18,7 +18,10 @@ Flow for one submission (strict and lenient run in parallel, each with its own c
 Network only: no database connection is held while a provider call is in flight.
 """
 
+import json
 import logging
+import random
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -39,6 +42,7 @@ from app.core.telemetry import (
     suppress_http_instrumentation,
 )
 from app.models.assessment.duplicate_detection import (
+    MAX_SIMILARITY_SCORE,
     DetectionErrors,
     DetectionLevel,
     DuplicateDetectionResult,
@@ -118,6 +122,10 @@ class DuplicateDetector(GoogleGCPProvider):
         Returns the candidate texts in rank order, or an error message if the search failed.
         A long entry can come back as several chunks; these are joined into one candidate.
         """
+        # The mocked wait for search + model sits on the model call, so search returns at once.
+        if settings.DEDUP_MOCK_PROVIDER_CALLS:
+            return [f"Mock corpus entry {i}" for i in range(1, top_k + 1)], None
+
         _, project, _, location, *_ = corpora[0].split("/")
 
         try:
@@ -142,7 +150,8 @@ class DuplicateDetector(GoogleGCPProvider):
                 f"Check the corpus name, its region and the service account's access."
             )
 
-            logger.error(f"[DuplicateDetector.search] {error}", exc_info=True)
+            # Warning only: the service raises the labelled Sentry issue for this failure.
+            logger.warning(f"[DuplicateDetector.search] {error}", exc_info=True)
 
             return [], error
 
@@ -216,6 +225,14 @@ class DuplicateDetector(GoogleGCPProvider):
                 params=params,
             )
 
+            if settings.DEDUP_MOCK_PROVIDER_CALLS:
+                jitter = settings.DEDUP_MOCK_JITTER_RATIO
+                time.sleep(
+                    settings.DEDUP_MOCK_LATENCY_SECONDS
+                    * random.uniform(1 - jitter, 1 + jitter)
+                )
+                return self._mock_answer(level), by_tag, None
+
             # LLM CALL: the model judges the submission against the retrieved candidates and cites them by tag.
             response, error = self.execute(
                 completion_config=NativeCompletionConfig(
@@ -288,6 +305,16 @@ class DuplicateDetector(GoogleGCPProvider):
 
         except (ValidationError, KeyError):
             return None, self._invalid_output(DetectionLevel.LENIENT)
+
+    @staticmethod
+    def _mock_answer(level: DetectionLevel) -> str:
+        """A valid model answer citing C1, used when provider calls are mocked for load testing."""
+        if level == DetectionLevel.STRICT:
+            return json.dumps({"is_duplicate": True, "citation": "C1"})
+
+        return json.dumps(
+            {"matches": [{"score": MAX_SIMILARITY_SCORE, "citation": "C1"}]}
+        )
 
     @staticmethod
     def _invalid_output(level: DetectionLevel) -> str:
