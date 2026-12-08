@@ -49,7 +49,7 @@ MODEL_CREATE_EXAMPLES: Examples = {
         ],
     ),
     "decision_model": (
-        "Register a Decision model for /decision/call",
+        "Register a Decision model for /decisions/call",
         {
             "provider": "google-aistudio",
             "model_name": "gemini-decision-1",
@@ -86,7 +86,7 @@ MODEL_UPDATE_EXAMPLES: Examples = {
         },
     ),
     "enable_decision": (
-        "Also allow the model on /decision/call",
+        "Also allow the model on /decisions/call",
         {"completion_type": ["text", "decision"]},
     ),
 }
@@ -113,7 +113,7 @@ MODEL_BULK_UPDATE_EXAMPLES: Examples = {
         ],
     ),
     "enable_decision": (
-        "Allow a model on /decision/call",
+        "Allow a model on /decisions/call",
         [
             {
                 "provider": "openai",

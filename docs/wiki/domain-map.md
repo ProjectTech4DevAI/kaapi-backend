@@ -23,7 +23,7 @@ APIKey → Organization, Project, User  # programmatic access
 | User | user.py | — | UserProject, APIKey, Notification |
 | APIKey | api_key.py | Organization, Project, User | auth dependency on every API route (logical) |
 | Credential | credentials.py | Organization, Project | provider clients: OpenAI/Gemini/Anthropic calls (logical); bucket providers (`google-gcp` → GCS signing, logical) |
-| Config | config/config.py | Project | ConfigVersion; LLM call path (`DEFAULT` tag); Decision call path (`DECISION` tag, `POST /decision/call`); ChatbotFlowVersion agent nodes (`data.config_id`, logical); Assessment; EvaluationRun (`config_id`) |
+| Config | config/config.py | Project | ConfigVersion; LLM call path (`DEFAULT` tag); Decision call path (`DECISION` tag, `POST /decisions/call`); ChatbotFlowVersion agent nodes (`data.config_id`, logical); Assessment; EvaluationRun (`config_id`) |
 | ConfigVersion | config/version.py | Config | resolved by `LLMCallConfig` saved references and chatbot flow agent nodes (`data.config_id`/`data.config_version`, pinned at publish, logical) |
 | LlmCall | llm/request.py | Job, LlmChain, Org, Project | Langfuse traces (logical); analytics |
 | LlmChain | llm/request.py | Org, Project | LlmCall |

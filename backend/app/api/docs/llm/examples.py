@@ -426,7 +426,7 @@ _JOB_NOT_FOUND = ResponseDoc(
 DECISION_CALL_RESPONSES = {
     200: ResponseDoc(
         "Job created; the result is delivered to `callback_url` or polled with "
-        "`GET /decision/call/{job_id}`.",
+        "`GET /decisions/call/{job_id}`.",
         _api_success(
             {
                 "job_id": _DECISION_JOB_ID,

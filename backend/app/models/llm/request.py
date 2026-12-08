@@ -857,7 +857,7 @@ class DecisionQueryParams(SQLModel):
 
 
 class DecisionCallRequest(SQLModel):
-    """API request for POST /decision/call; the job runs it as an LLMCallRequest."""
+    """API request for POST /decisions/call; the job runs it as an LLMCallRequest."""
 
     query: DecisionQueryParams = Field(..., description="Decision input")
     config: LLMCallConfig = Field(

@@ -164,7 +164,7 @@ def _execute_provider_call(
 def check_config_tag_or_raise(
     db: Session, config: LLMCallConfig, project_id: int, tag: ConfigTag
 ) -> None:
-    """Each endpoint runs only its own configs: /llm/call DEFAULT, /decision/call DECISION.
+    """Each endpoint runs only its own configs: /llm/call DEFAULT, /decisions/call DECISION.
     Checked before the job is created so a mismatch is a 422, not a failed job."""
     if config.id is not None and config.version is not None:
         stored = ConfigCrud(session=db, project_id=project_id).exists_or_raise(
@@ -191,9 +191,9 @@ def check_config_tag_or_raise(
         raise HTTPException(
             status_code=422,
             detail=(
-                "A decision config blob runs only on /decision/call."
+                "A decision config blob runs only on /decisions/call."
                 if is_decision
-                else "/decision/call runs only decision config blobs."
+                else "/decisions/call runs only decision config blobs."
             ),
         )
 
@@ -207,7 +207,7 @@ def start_job(
     resource_type: WebhookResourceTypeEnum = WebhookResourceTypeEnum.LLM_CALL,
     config_tag: ConfigTag = ConfigTag.DEFAULT,
 ) -> UUID:
-    """Create an LLM job and schedule Celery task; /decision/call passes its own job, webhook and config types."""
+    """Create an LLM job and schedule Celery task; /decisions/call passes its own job, webhook and config types."""
     check_config_tag_or_raise(db, request.config, project_id, config_tag)
     if not request.config.is_stored_config and request.config.blob:
         validate_blob_model_or_raise(db, request.config.blob)
@@ -1595,7 +1595,7 @@ def execute_job(
 ) -> dict:
     """Celery task to process an LLM request asynchronously.
 
-    Also runs /decision/call jobs; `resource_type` labels their webhooks DECISION.
+    Also runs /decisions/call jobs; `resource_type` labels their webhooks DECISION.
 
     Returns:
         dict: Serialized APIResponse[LLMCallResponse] on success, APIResponse[None] on failure
