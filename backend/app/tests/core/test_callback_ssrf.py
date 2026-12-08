@@ -10,6 +10,7 @@ import pytest
 import hashlib
 import hmac
 
+from app.core.config import settings
 from app.utils import (
     _is_private_ip,
     validate_callback_url,
@@ -347,6 +348,28 @@ class TestSendCallback:
         # No webhook_secret passed → no signature headers.
         assert "X-Webhook-Signature" not in call_kwargs["headers"]
         assert "X-Webhook-Timestamp" not in call_kwargs["headers"]
+
+    @patch("app.utils.validate_callback_url")
+    @patch("requests.Session")
+    def test_given_session_is_used_and_left_open(
+        self, mock_session_class: Any, mock_validate: Any
+    ) -> None:
+        shared = MagicMock()
+        shared.post.return_value = MagicMock(status_code=200)
+
+        assert (
+            send_callback("https://api.example.com/callback", {"x": 1}, session=shared)
+            is True
+        )
+
+        mock_session_class.assert_not_called()
+        shared.close.assert_not_called()
+        call_kwargs = shared.post.call_args[1]
+        assert call_kwargs["allow_redirects"] is False
+        assert call_kwargs["timeout"] == (
+            settings.CALLBACK_CONNECT_TIMEOUT,
+            settings.CALLBACK_READ_TIMEOUT,
+        )
 
 
 class TestSignWebhookPayload:

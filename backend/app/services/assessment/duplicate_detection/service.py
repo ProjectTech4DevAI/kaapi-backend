@@ -3,10 +3,12 @@
 import logging
 import re
 from datetime import datetime
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any
 from uuid import UUID
 
 import redis
+import requests
 import sentry_sdk
 from asgi_correlation_id import correlation_id
 from fastapi import HTTPException
@@ -14,6 +16,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from pydantic import JsonValue, ValidationError
+from requests.adapters import HTTPAdapter
 from sqlmodel import Session
 
 from app.celery.utils import start_duplicate_detection
@@ -65,6 +68,22 @@ _ERROR_CODE = re.compile(r"\(code: ([^)]+)\)")
 _credentials: dict[tuple[int, int, str], tuple[datetime, dict[str, Any]]] = {}
 # Each detector with the credential it was built from, so a rotated SA key gets a new client.
 _detectors: dict[tuple[int, int], tuple[dict[str, Any] | None, DuplicateDetector]] = {}
+
+
+def _callback_session() -> requests.Session:
+    """One keep-alive session per worker process for callbacks, so TLS is set up once per host, not per job."""
+    session = requests.Session()
+    # Ignores environment proxies and other implicit settings for SSRF safety.
+    session.trust_env = False
+    # Shared across clients: a cookie one receiver sets must never reach another.
+    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    session.mount(
+        "https://", HTTPAdapter(pool_maxsize=settings.DEDUP_CALLBACK_POOL_SIZE)
+    )
+    return session
+
+
+_callbacks = _callback_session()
 
 
 def _cached_credential(
@@ -401,6 +420,7 @@ def _deliver(
                 request_metadata=(
                     client_metadata if isinstance(client_metadata, dict) else None
                 ),
+                session=_callbacks,
             )
 
     finally:
@@ -414,7 +434,8 @@ def _deliver(
 
 def run_duplicate_detection(*, assessment_id: UUID) -> None:
     """Run a claimed job: one session, no connection held during the provider calls."""
-    with suppress_instrumentation(), Session(engine) as session:
+    # No expiry on commit: the claimed rows are this worker's alone, so reloading them before _store is wasted queries.
+    with suppress_instrumentation(), Session(engine, expire_on_commit=False) as session:
         # Only one worker can move the job out of PENDING, so a redelivered task never runs it twice.
         assessment = crud.claim_assessment(
             session=session,
