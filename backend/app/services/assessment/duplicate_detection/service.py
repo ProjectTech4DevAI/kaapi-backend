@@ -3,12 +3,10 @@
 import logging
 import re
 from datetime import datetime
-from http.cookiejar import DefaultCookiePolicy
 from typing import Any
 from uuid import UUID
 
 import redis
-import requests
 import sentry_sdk
 from asgi_correlation_id import correlation_id
 from fastapi import HTTPException
@@ -16,7 +14,6 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from pydantic import JsonValue, ValidationError
-from requests.adapters import HTTPAdapter
 from sqlmodel import Session
 
 from app.celery.utils import start_duplicate_detection
@@ -47,7 +44,7 @@ from app.services.assessment.duplicate_detection.detector import (
     DuplicateDetector,
     step_context,
 )
-from app.utils import send_callback, validate_callback_url
+from app.utils import create_callback_session, send_callback, validate_callback_url
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -70,20 +67,8 @@ _credentials: dict[tuple[int, int, str], tuple[datetime, dict[str, Any]]] = {}
 _detectors: dict[tuple[int, int], tuple[dict[str, Any] | None, DuplicateDetector]] = {}
 
 
-def _callback_session() -> requests.Session:
-    """One keep-alive session per worker process for callbacks, so TLS is set up once per host, not per job."""
-    session = requests.Session()
-    # Ignores environment proxies and other implicit settings for SSRF safety.
-    session.trust_env = False
-    # Shared across clients: a cookie one receiver sets must never reach another.
-    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
-    session.mount(
-        "https://", HTTPAdapter(pool_maxsize=settings.DEDUP_CALLBACK_POOL_SIZE)
-    )
-    return session
-
-
-_callbacks = _callback_session()
+# One keep-alive session per worker process, so callback TLS is set up once per host, not per job.
+_callbacks = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
 
 
 def _cached_credential(

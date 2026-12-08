@@ -14,6 +14,8 @@ from datetime import timedelta
 from pathlib import Path
 import requests
 import socket
+from http.cookiejar import DefaultCookiePolicy
+from requests.adapters import HTTPAdapter
 
 from typing import Any, Dict, Generic, Optional, TypeVar
 from urllib.parse import urlparse
@@ -576,6 +578,15 @@ CALLBACK_USER_DATA_KEY = "data"
 CALLBACK_MAX_ATTEMPTS = 4
 CALLBACK_RETRY_WAIT_MAX_SECONDS = 10
 WEBHOOK_LOG_RESPONSE_MAX_CHARS = 2000
+
+
+def create_callback_session(pool_size: int) -> requests.Session:
+    """Keep-alive session to pass as send_callback(session=...), so TLS is set up once per host, not per callback."""
+    session = requests.Session()
+    session.trust_env = False
+    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    session.mount("https://", HTTPAdapter(pool_maxsize=pool_size))
+    return session
 
 
 def send_callback(

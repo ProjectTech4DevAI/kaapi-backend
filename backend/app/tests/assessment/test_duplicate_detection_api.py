@@ -28,7 +28,7 @@ from app.models.config.config import ConfigTag
 from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import create_test_config
 from app.tests.utils.utils import random_lower_string
-from app.utils import _post_callback
+from app.utils import _post_callback, create_callback_session
 
 URL = f"{settings.API_V1_STR}/assessments/duplicates"
 SERVICE = "app.services.assessment.duplicate_detection.service"
@@ -1088,9 +1088,7 @@ def receiver():
 class TestCallbackSession:
     # _post_callback is called directly: validate_callback_url rejects a local receiver.
     def test_a_cookie_from_one_receiver_never_reaches_another(self, receiver) -> None:
-        from app.services.assessment.duplicate_detection import service
-
-        session = service._callback_session()
+        session = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
         _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
         _post_callback(f"{receiver.url}/client-b", b"{}", None, session)
 
@@ -1106,18 +1104,18 @@ class TestCallbackSession:
         assert receiver.seen[1]["cookie"] == "secret=client-a"
 
     def test_jobs_reuse_one_connection(self, receiver) -> None:
-        from app.services.assessment.duplicate_detection import service
-
-        session = service._callback_session()
+        session = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
         for _ in range(3):
             _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
 
         assert len({request["port"] for request in receiver.seen}) == 1
 
-    def test_ignores_environment_proxies_and_sizes_the_pool(self) -> None:
+    def test_worker_session_ignores_environment_proxies_and_sizes_the_pool(
+        self,
+    ) -> None:
         from app.services.assessment.duplicate_detection import service
 
-        session = service._callback_session()
+        session = service._callbacks
 
         assert session.trust_env is False
         adapter = session.get_adapter("https://hook.example.com")
