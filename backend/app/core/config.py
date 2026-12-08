@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     POSTGRES_USER: str
     POSTGRES_PASSWORD: str = ""
     POSTGRES_DB: str = ""
+    # Staging only, per process: pool connections stay open; overflow ones close when idle.
+    STAGING_DB_POOL_SIZE: int = Field(default=16, gt=0)
+    STAGING_DB_MAX_OVERFLOW: int = Field(default=10, ge=0)
+    # Seconds to wait for a free connection; short so a full pool fails fast instead of piling up requests.
+    STAGING_DB_POOL_TIMEOUT: int = Field(default=15, gt=0)
     KAAPI_GUARDRAILS_AUTH: str = ""
     KAAPI_GUARDRAILS_URL: str = ""
 
