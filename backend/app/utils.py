@@ -933,7 +933,8 @@ def resolve_input(
             parts: list[ContentPart] = []
             for item in query_input:
                 if isinstance(item, TextInput):
-                    parts.append(item.content)
+                    if item.content.value.strip():
+                        parts.append(item.content)
                 elif isinstance(item, ImageInput):
                     parts.extend(resolve_image_content(item))
                 elif isinstance(item, PDFInput):
