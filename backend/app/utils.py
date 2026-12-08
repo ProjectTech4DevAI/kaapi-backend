@@ -14,6 +14,8 @@ from datetime import timedelta
 from pathlib import Path
 import requests
 import socket
+from http.cookiejar import DefaultCookiePolicy
+from requests.adapters import HTTPAdapter
 
 from typing import Any, Dict, Generic, Optional, TypeVar
 from urllib.parse import urlparse
@@ -578,6 +580,15 @@ CALLBACK_RETRY_WAIT_MAX_SECONDS = 10
 WEBHOOK_LOG_RESPONSE_MAX_CHARS = 2000
 
 
+def create_callback_session(pool_size: int) -> requests.Session:
+    """Keep-alive session to pass as send_callback(session=...), so TLS is set up once per host, not per callback."""
+    session = requests.Session()
+    session.trust_env = False
+    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    session.mount("https://", HTTPAdapter(pool_maxsize=pool_size))
+    return session
+
+
 def send_callback(
     callback_url: str,
     data: dict[str, Any],
@@ -588,6 +599,7 @@ def send_callback(
     project_id: int | None = None,
     organization_id: int | None = None,
     request_metadata: dict[str, Any] | None = None,
+    session: requests.Session | None = None,
 ) -> bool:
     """
     Send results to the callback URL (synchronously) with SSRF protection.
@@ -611,6 +623,7 @@ def send_callback(
         data: The JSON data to send in the POST request
         webhook_secret: If provided, sign the request with HMAC-SHA256 and
             attach X-Webhook-Signature / X-Webhook-Timestamp headers.
+        session: Caller-owned keep-alive session; None opens a fresh one per attempt.
 
     Returns:
         bool: True if callback succeeded, False once retries are exhausted
@@ -653,7 +666,9 @@ def send_callback(
         ):
             with attempt:
                 attempt_count = attempt.retry_state.attempt_number
-                response = _post_callback(callback_url, raw_body, webhook_secret)
+                response = _post_callback(
+                    callback_url, raw_body, webhook_secret, session
+                )
                 latency = (time.perf_counter() - started_at) * 1000
                 span.set_attribute(CALLBACK_DURATION_MS, round(latency, 2))
                 span.set_attribute(CALLBACK_RESPONSE_STATUS_CODE, response.status_code)
@@ -744,8 +759,30 @@ def _save_webhook_log(
         )
 
 
+def _send(
+    session: requests.Session,
+    callback_url: str,
+    raw_body: bytes,
+    headers: dict[str, str],
+) -> requests.Response:
+    """POST one callback attempt with the shared timeouts and redirects off."""
+    return session.post(
+        callback_url,
+        data=raw_body,
+        headers=headers,
+        timeout=(
+            settings.CALLBACK_CONNECT_TIMEOUT,
+            settings.CALLBACK_READ_TIMEOUT,
+        ),
+        allow_redirects=False,
+    )
+
+
 def _post_callback(
-    callback_url: str, raw_body: bytes, webhook_secret: str | None
+    callback_url: str,
+    raw_body: bytes,
+    webhook_secret: str | None,
+    session: requests.Session | None = None,
 ) -> requests.Response:
     headers = {"Content-Type": "application/json"}
     # Signed per attempt so the timestamp stays inside receivers' replay window.
@@ -753,18 +790,12 @@ def _post_callback(
         signature, timestamp_ms = sign_webhook_payload(webhook_secret, raw_body)
         headers["X-Webhook-Signature"] = signature
         headers["X-Webhook-Timestamp"] = str(timestamp_ms)
-    with requests.Session() as session:
-        session.trust_env = False  # Ignores environment proxies and other implicit settings for SSRF safety
-        response = session.post(
-            callback_url,
-            data=raw_body,
-            headers=headers,
-            timeout=(
-                settings.CALLBACK_CONNECT_TIMEOUT,
-                settings.CALLBACK_READ_TIMEOUT,
-            ),
-            allow_redirects=False,
-        )
+    if session is not None:
+        response = _send(session, callback_url, raw_body, headers)
+    else:
+        with requests.Session() as fresh:
+            fresh.trust_env = False  # Ignores environment proxies and other implicit settings for SSRF safety
+            response = _send(fresh, callback_url, raw_body, headers)
     # Not raise_for_status(): it passes 3xx, and with redirects off nothing was delivered.
     if not 200 <= response.status_code < 300:
         raise requests.HTTPError(

@@ -44,7 +44,7 @@ from app.services.assessment.duplicate_detection.detector import (
     DuplicateDetector,
     step_context,
 )
-from app.utils import send_callback, validate_callback_url
+from app.utils import create_callback_session, send_callback, validate_callback_url
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -65,6 +65,10 @@ _ERROR_CODE = re.compile(r"\(code: ([^)]+)\)")
 _credentials: dict[tuple[int, int, str], tuple[datetime, dict[str, Any]]] = {}
 # Each detector with the credential it was built from, so a rotated SA key gets a new client.
 _detectors: dict[tuple[int, int], tuple[dict[str, Any] | None, DuplicateDetector]] = {}
+
+
+# One keep-alive session per worker process, so callback TLS is set up once per host, not per job.
+_callbacks = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
 
 
 def _cached_credential(
@@ -401,6 +405,7 @@ def _deliver(
                 request_metadata=(
                     client_metadata if isinstance(client_metadata, dict) else None
                 ),
+                session=_callbacks,
             )
 
     finally:
@@ -414,7 +419,8 @@ def _deliver(
 
 def run_duplicate_detection(*, assessment_id: UUID) -> None:
     """Run a claimed job: one session, no connection held during the provider calls."""
-    with suppress_instrumentation(), Session(engine) as session:
+    # No expiry on commit: the claimed rows are this worker's alone, so reloading them before _store is wasted queries.
+    with suppress_instrumentation(), Session(engine, expire_on_commit=False) as session:
         # Only one worker can move the job out of PENDING, so a redelivered task never runs it twice.
         assessment = crud.claim_assessment(
             session=session,

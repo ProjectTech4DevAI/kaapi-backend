@@ -267,6 +267,8 @@ class Settings(BaseSettings):
     DEDUP_MODEL_ATTEMPTS: int = 3
     DEDUP_SEARCH_TIMEOUT: int = 5
     DEDUP_REDIS_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0)
+    # Keep-alive callback connections per host, per worker process; below the worker concurrency, extra greenlets reconnect.
+    DEDUP_CALLBACK_POOL_SIZE: int = Field(default=50, gt=0)
     # Load testing only: fakes the Vertex search and Gemini call; one check waits latency ± jitter.
     DEDUP_MOCK_PROVIDER_CALLS: bool = False
     DEDUP_MOCK_LATENCY_SECONDS: float = 4.5
