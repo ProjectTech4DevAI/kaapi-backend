@@ -26,21 +26,42 @@ back to whoever made the submission, not just to whoever is scoring it.
 
 ### Why it exists
 
-Assessments are used to evaluate multiple submissions in bulk. The pipeline is
-flexible and can be adapted to different use cases. Each run consists of blocks:
-optional pre-filters, such as `topic_relevance`, which checks whether a submission
-is relevant, and a mandatory assessment block that handles the actual grading. Any
-submission rejected by a pre-filter does not proceed to the assessment block (§5).
+Assessments are used to evaluate submissions — either one at a time
+(**RESPONSE**) or in bulk (**BATCH**). The pipeline is flexible and can be adapted
+to different use cases. Each run consists of blocks: optional pre-filters, such as
+`topic_relevance`, which checks whether a submission is relevant, and a mandatory
+assessment block that handles the actual grading. Any submission rejected by a
+pre-filter does not proceed to the assessment block (§5).
+
+### Two methods
+
+The same `POST /assessments` endpoint handles both methods; the input shape
+selects which one runs:
+
+| Method | Input | Execution | Callback |
+|---|---|---|---|
+| **RESPONSE** | `input.data` is a single row object `{column → value}` | Synchronous direct provider SDK calls, no batch API, one Celery task runs the whole pipeline | **Required** (`callback_url` absent → 422 at submit) |
+| **BATCH** | `input.data` is a list of rows **or** `input.submission_doc_id` names an uploaded file | Staged provider Batch API — one batch job per stage, polled asynchronously | Optional (omit to poll `GET /assessments/{id}` instead) |
+
+RESPONSE is the right choice when you need low-latency feedback on a single
+submission and can receive a webhook. BATCH is the right choice when you are
+grading many submissions at once and want to offload the polling to Kaapi.
 
 ### TL;DR of the mechanics
 
-The caller sends rows along with a config ID/version and a `callback_url`. Kaapi
-validates the data, stores it in S3 for a limited time, and starts a Celery task
-to process the run step by step. It first runs any optional pre-filters and then
-moves to grading, submitting **one batch per stage** and waiting for that batch to
-finish before starting the next — never more than one batch in flight per run.
-Once the whole pipeline is complete, Kaapi sends the results to the provided
-webhook.
+**RESPONSE**: the caller sends one row, a config ID/version, and a mandatory
+`callback_url`. Kaapi validates everything, persists the run, and starts a single
+Celery task that runs all pipeline stages (pre-filters then the assessment) as
+direct synchronous provider SDK calls. The result is POSTed to the callback when
+the task finishes. No intermediate storage, no polling loop.
+
+**BATCH**: the caller sends rows (inline or by reference), a config ID/version,
+and an optional `callback_url`. Kaapi validates the data, stores it in object
+storage, and starts a Celery task to process the run step by step. It first runs
+any optional pre-filters and then moves to grading, submitting **one batch per
+stage** and waiting for that batch to finish before starting the next — never more
+than one batch in flight per run. Once the whole pipeline is complete, Kaapi
+sends the results to the provided webhook.
 
 The sections below follow the path a request actually takes: **input** (§3) →
 **config** (§4) → **staged pipeline** (§5) → the **state** it keeps (§6) and
@@ -72,14 +93,42 @@ sequenceDiagram
     C->>S: GET /assessments/{id} → run metadata (any time)
 ```
 
-`POST /assessments` is **asynchronous**: it validates the request, persists the
-assessment, invokes the Celery task, and returns immediately with a `200` ack
-(`assessment_id`, `status: PROCESSING`) — it never waits on a model. From there the
-Celery task owns the run: it submits a batch and picks it up again once the
-provider is done. When the last stage completes the run goes terminal, its result
-files are persisted, and the result is POSTed to the `callback_url`.
+`POST /assessments` is **asynchronous** for both methods: it validates the
+request, persists the assessment, invokes the Celery task, and returns immediately
+with a `200` ack (`assessment_id`, `status: PROCESSING`) — it never waits on a
+model.
+
+**BATCH**: the Celery task owns the run — it submits a batch and picks it up again
+once the provider is done. When the last stage completes the run goes terminal, its
+result files are persisted, and the result is POSTed to the `callback_url`.
 `GET /assessments/{id}` can be called at any point for run metadata — where the
 run is and whether it is done — but it does not carry the graded rows.
+
+**RESPONSE**: a single Celery task runs all pipeline stages synchronously (no
+batch polling loop), then POSTs the result to the `callback_url`. Because the run
+is synchronous, `GET /assessments/{id}` returns `422` for RESPONSE assessments —
+there is no intermediate state to poll and the result arrives only via the
+callback.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant S as POST /assessments
+    participant W as Celery (run_assessment_response)
+    participant P as Provider SDK
+    participant Hook as Client webhook
+
+    C->>S: config + input.data (single row object) + callback_url
+    S->>S: validate config + callback_url + row
+    S-->>C: 200 ack (assessment_id, PROCESSING)
+    S->>W: hand off the run
+    loop for each pipeline stage (pre-filters → assessment)
+        W->>P: direct SDK call (not Batch API)
+        P-->>W: response
+    end
+    W->>Hook: POST AssessmentCallback (AssessmentResult)
+```
 
 ---
 
@@ -93,7 +142,11 @@ backend/app/
 ├── services/assessment/api/
 │   ├── submission.py              ★ submit(): validate config + callback_url + rows,
 │   │                                 persist assessment + execution, seed the bag, dispatch
-│   ├── batch.py                   ★ the staged pipeline driver:
+│   │                                 (routes to _start_response or _start_batch by method)
+│   ├── response.py                ★ run_response_assessment(): RESPONSE pipeline driver —
+│   │                                 direct provider SDK calls, synchronous, no polling;
+│   │                                 _run_stage · _assess · _finish · deliver
+│   ├── batch.py                   ★ BATCH staged pipeline driver:
 │   │                                 build_pipeline · run_batch_stage (one stage) ·
 │   │                                 _submit_stage · _poll_outcome · _advance_or_finalize ·
 │   │                                 _finalize · _fail · parse_batch_results
@@ -149,11 +202,19 @@ than mid-run:
 - **Attachment shapes** — a column typed `image` / `pdf` / `video` must carry an
   `http(s)://` url or a `gs://bucket/key` reference, `422` otherwise.
 
-Only inline rows are copied into object storage; a `submission_doc_id` already
-points at an immutable file, so the run reads it in place. Either way the pipeline
-reads rows through one helper (§7.1).
+**RESPONSE input** (`ResponseInput`) is a single row object (`data: {column →
+value}`). The row is **not** copied to object storage — it is stored directly on
+`assessment.input` as a JSONB column. `callback_url` is **mandatory** for RESPONSE
+(`422` if absent): because the method is synchronous and `GET /assessments/{id}`
+returns `422` for it, the callback is the only result channel.
 
-Grading then runs over a series of **provider batch** jobs. Supported providers:
+**BATCH input** can be inline rows or a `submission_doc_id`. Only inline rows are
+copied into object storage; a `submission_doc_id` already points at an immutable
+file, so the run reads it in place. Either way the pipeline reads rows through one
+helper (§7.1).
+
+Grading then runs over a series of **provider batch** jobs (BATCH) or **direct SDK
+calls** (RESPONSE). Supported providers:
 
 | Provider | Batch backend |
 |---|---|
@@ -252,6 +313,54 @@ is resumable and safe to repeat: the execution row is taken with
 `SELECT ... FOR UPDATE SKIP LOCKED`, so a second delivery for the same execution
 returns immediately instead of double-submitting a stage.
 
+### RESPONSE execution
+
+RESPONSE skips the batch-API layer entirely.
+[`run_response_assessment`](../../backend/app/services/assessment/api/response.py)
+runs the whole pipeline **synchronously** inside one Celery task on the `default`
+queue (priority 2):
+
+```mermaid
+sequenceDiagram
+    participant T as Celery task
+    participant P as Provider SDK
+    participant DB as Postgres
+    participant H as Client webhook
+
+    T->>DB: SELECT … FOR UPDATE SKIP LOCKED (idempotency)
+    loop for each pre-filter stage in pipeline order
+        T->>P: _run_stage → _call_provider (direct SDK)
+        P-->>T: response
+        T->>DB: save_execution_state (stage progress)
+    end
+    T->>P: _run_stage (assessment stage)
+    P-->>T: response
+    T->>DB: _finish (status, result in bag)
+    T->>H: deliver (AssessmentCallback)
+```
+
+Key differences from BATCH:
+
+- **No batch API, no polling** — each stage fires one SDK call and waits for it
+  inline (`_call_openai` / `_call_anthropic` / `_call_google`).
+- **Same request shape** — `build_stage_requests` builds the same batch-shaped
+  request; `_call_provider` unwraps and fires it as a synchronous call. `parse_one`
+  / `parse_verdict` are reused unchanged.
+- **Same execution bag** — `BatchRunState` is used for RESPONSE too; `stage`,
+  `stage_status`, `verdicts`, `counters`, `gate_passed` and `stage_errors` are all
+  populated. `stage_batches` and `stage_output_urls` are seeded but never written.
+- **Result in bag** — on completion, `state["result"]` holds the serialised
+  `AssessmentResult`. There are no stage dump files and no `result_files` map.
+- **Idempotency** — the row lock (`SELECT ... FOR UPDATE SKIP LOCKED`) is taken at
+  task entry. If the lock is unavailable, the task exits immediately. Terminal runs
+  exit on status check without re-running. Because the whole pipeline is atomic
+  within one task execution, there is no partial-stage resume path.
+- **Failure is non-retryable at the stage level** — a provider exception is caught
+  as `out["error"]` by `_run_stage` and carried into the result, same as BATCH
+  parse errors; the run still finalises and delivers. An unhandled exception
+  (`Exception | Timeout`) in `_assess` is caught by `run_response_assessment`,
+  passed as `failure` to `_finish`, and delivered as a failure callback.
+
 ### Attachment resolution (`gs://` vs signed URL)
 
 An attachment column's value is either an `http(s)://` URL or a `gs://bucket/key`
@@ -311,10 +420,14 @@ flowchart TD
 ```
 
 - **`assessment`** — one submission: `method`, aggregate `status`, org/project. For
-  BATCH there is exactly one child execution. It also carries the two storage
-  pointers: **`submission_input`** (the object-store url of the rows, when they
-  were sent inline) and **`result_files`** (a JSONB map of
-  `kind → {object_store_url}`, filled in as stages complete).
+  both methods there is exactly one child execution. The two storage pointers
+  differ by method:
+  - **BATCH** — `submission_input` holds the object-store url of inline rows;
+    `result_files` is a JSONB map of `kind → {object_store_url}`, filled as stages
+    complete.
+  - **RESPONSE** — the single row is stored directly in the `input` JSONB column
+    (not in object storage); `submission_input` and `result_files` are both null.
+    The result itself is stored in the execution bag under `state["result"]`.
 - **`assessment_submission`** — rows submitted **by reference** instead of inline:
   an uploaded CSV/XLSX with a `name`, `total_items`, and its `object_store_url`.
   An assessment then points at it with `submission_id` and leaves
@@ -342,7 +455,8 @@ output is ever written to a database column.
 
 | Store | Holds | Never holds |
 |---|---|---|
-| `assessment` | method, status, the two storage pointers (`submission_input`, `result_files`), optional `experiment_name`, org/project | row values, model outputs |
+| `assessment` | method, status, storage pointers (`submission_input`, `result_files`), `input` JSONB (RESPONSE only), optional `experiment_name`, org/project | — |
+| *(RESPONSE `input`)* | the single submitted row stored as JSONB on `assessment.input` | — |
 | `assessment_run` | config pin, `total_items`, `batch_job_id`, the **execution bag** (`execution` JSONB: pipeline, stage, stage_status, stage_batches, stage_output_urls, verdicts, counters, `gate_passed` flags, provider/model, input_schema, callback_url, request_metadata) | row values, graded outputs |
 | `assessment_submission` | an uploaded submission's `name`, `description`, `total_items`, `object_store_url` | the rows themselves |
 | `batch_job` | provider ids, provider status, the config used, `raw_output_url` | request or response bodies |
@@ -443,7 +557,15 @@ flowchart TD
 
 ## 8. Results & delivery
 
-- `build_result` ([results.py](../../backend/app/services/assessment/api/results.py))
+**RESPONSE delivery** — `run_response_assessment`
+([response.py](../../backend/app/services/assessment/api/response.py)) assembles
+one `AssessmentResult` (`{ output: { assessment, pre_filter }, error }`) and
+calls `deliver` directly. The callback `data` field carries the `AssessmentResult`
+(not an `AssessmentBatchResult`). There are no stage dump files, so `metadata` in
+the callback envelope is `null`. `GET /assessments/{assessment_id}` returns `422`
+for RESPONSE — the only result channel is the callback.
+
+**BATCH delivery** — `build_result` ([results.py](../../backend/app/services/assessment/api/results.py))
   assembles an `AssessmentBatchResult`: `total_items`, `counts`
   (`assessed` / `filtered` / `errors`), and one `AssessmentResult` per row —
   `{ output: { assessment, pre_filter }, error }`. Gate-failed rows are included
@@ -478,7 +600,9 @@ flowchart TD
 | **All rows gated out** | The assessment stage submits no batch and the run finalizes with an all-gated result (still delivered). |
 | **Non-transient step error** | A bad/deleted config version or a provider/credential/network error during submit routes through `_fail` → status `FAILED`, result files persisted, and a failure callback if one was configured. |
 | **Transient status-check error** | A provider/network hiccup while checking a batch is retried later — a running batch is never failed for a transient error. Likewise an unreadable stored submission leaves the stage `PENDING` to be retried. |
-| **Duplicate task delivery** | Each step takes the execution row with `SELECT ... FOR UPDATE SKIP LOCKED`, so a concurrent delivery for the same execution returns without doing anything. A later (non-concurrent) redelivery is keyed off `stage_status` in the bag: it re-checks an in-flight batch or re-submits a stage that was never dispatched. Terminal runs exit immediately on status. `_finalize` / `_fail` carry no delivery marker, so a duplicate step that lands after completion can still send a second callback — clients should treat `assessment_id` as the idempotency key. |
+| **Duplicate task delivery** | Each step takes the execution row with `SELECT ... FOR UPDATE SKIP LOCKED`, so a concurrent delivery for the same execution returns without doing anything. A later (non-concurrent) redelivery is keyed off `stage_status` in the bag: it re-checks an in-flight batch or re-submits a stage that was never dispatched. Terminal runs exit immediately on status. `_finalize` / `_fail` carry no delivery marker, so a duplicate step that lands after completion can still send a second callback — clients should treat `assessment_id` as the idempotency key. For RESPONSE, the entire pipeline runs in one task execution; the row lock prevents concurrent re-runs, but a task that is retried after a worker crash will re-run the pipeline and deliver again. |
+| **RESPONSE — no GET detail** | `GET /assessments/{assessment_id}` returns `422` for RESPONSE assessments. The result is delivered by callback only; `GET /assessments` list excludes RESPONSE runs. |
+| **RESPONSE — provider error** | A provider exception inside `_run_stage` is caught and stored as `out["error"]`; the pipeline continues to `_finish` and delivers a failure callback. An outer unhandled exception in `_assess` is caught by `run_response_assessment` and treated as a full-run failure. |
 | **Result-file durability** | `finalize_result_files` never raises: it persists what it can and logs the rest, and runs before delivery is considered. A failed dump upload costs that file, not the run — the run still goes terminal and still delivers. |
 | **Per-row validation** | Rows are validated against `input_schema` at submit; a missing/extra column or a non-URL attachment fails `422`, naming the row. Template placeholders are validated earlier, at config-save: every `{column}` in any `submission` must resolve against `input_schema`, or the save is rejected. |
 
