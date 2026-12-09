@@ -5,6 +5,7 @@ import warnings
 from typing import Any, Literal, Self
 
 from pydantic import (
+    BaseModel,
     EmailStr,
     Field,
     HttpUrl,
@@ -24,6 +25,23 @@ def parse_cors(origins: Any) -> list[str] | str:
     elif isinstance(origins, (list, str)):
         return origins
     raise ValueError(f"Invalid CORS origins format: {origins!r}")
+
+
+class DBPoolSettings(BaseModel):
+    """Per-process DB pool; the defaults are SQLAlchemy's own."""
+
+    pool_size: int = 5
+    max_overflow: int = 10
+    pool_timeout: int = 30
+
+    @classmethod
+    def for_environment(cls, environment: str) -> "DBPoolSettings":
+        """Staging and production get their own pool; any other environment uses the defaults."""
+        if environment == "staging":
+            return cls(pool_size=3, max_overflow=4, pool_timeout=15)
+        if environment == "production":
+            return cls(pool_size=5, max_overflow=10, pool_timeout=30)
+        return cls()
 
 
 class Settings(BaseSettings):
@@ -55,11 +73,6 @@ class Settings(BaseSettings):
     POSTGRES_USER: str
     POSTGRES_PASSWORD: str = ""
     POSTGRES_DB: str = ""
-    # Staging only, per process: pool connections stay open; overflow ones close when idle.
-    STAGING_DB_POOL_SIZE: int = Field(default=16, gt=0)
-    STAGING_DB_MAX_OVERFLOW: int = Field(default=10, ge=0)
-    # Seconds to wait for a free connection; short so a full pool fails fast instead of piling up requests.
-    STAGING_DB_POOL_TIMEOUT: int = Field(default=15, gt=0)
     KAAPI_GUARDRAILS_AUTH: str = ""
     KAAPI_GUARDRAILS_URL: str = ""
 
