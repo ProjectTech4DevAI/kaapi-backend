@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     POSTGRES_USER: str
     POSTGRES_PASSWORD: str = ""
     POSTGRES_DB: str = ""
+    DB_POOL_SIZE: int | None = Field(default=None, gt=0)
+    DB_MAX_OVERFLOW: int | None = Field(default=None, ge=0)
+    DB_POOL_TIMEOUT: int | None = Field(default=None, gt=0)
     KAAPI_GUARDRAILS_AUTH: str = ""
     KAAPI_GUARDRAILS_URL: str = ""
 
@@ -102,6 +105,18 @@ class Settings(BaseSettings):
     @property
     def emails_enabled(self) -> bool:
         return bool(self.SMTP_HOST and self.EMAILS_FROM_EMAIL)
+
+    @property
+    def DB_POOL(self) -> DBPoolSettings:
+        """The environment's pool settings with any DB_* env value applied on top."""
+        overrides = {
+            "pool_size": self.DB_POOL_SIZE,
+            "max_overflow": self.DB_MAX_OVERFLOW,
+            "pool_timeout": self.DB_POOL_TIMEOUT,
+        }
+        return DBPoolSettings.for_environment(self.ENVIRONMENT).model_copy(
+            update={key: value for key, value in overrides.items() if value is not None}
+        )
 
     @computed_field  # type: ignore[prop-decorator]
     @property

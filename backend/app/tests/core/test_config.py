@@ -37,6 +37,8 @@ class TestDbPool:
         from app.core.config import settings
 
         monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+        for field in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW", "DB_POOL_TIMEOUT"):
+            monkeypatch.setattr(settings, field, None)
         captured: dict[str, object] = {}
         monkeypatch.setattr(
             db, "create_engine", lambda _url, **kwargs: captured.update(kwargs)
@@ -49,3 +51,17 @@ class TestDbPool:
             captured["max_overflow"],
             captured["pool_timeout"],
         ) == expected
+
+    def test_env_values_override_environment_pool(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+        monkeypatch.setattr(settings, "DB_POOL_SIZE", 7)
+        monkeypatch.setattr(settings, "DB_MAX_OVERFLOW", 0)
+        monkeypatch.setattr(settings, "DB_POOL_TIMEOUT", None)
+
+        pool = settings.DB_POOL
+
+        assert (pool.pool_size, pool.max_overflow, pool.pool_timeout) == (7, 0, 15)

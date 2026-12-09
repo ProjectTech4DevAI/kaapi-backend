@@ -1,7 +1,7 @@
 from sqlmodel import Session, create_engine, select
 
 from app import crud
-from app.core.config import DBPoolSettings, settings
+from app.core.config import settings
 from app.core.telemetry import instrument_db_engine
 from app.models import User, UserCreate
 
@@ -13,7 +13,7 @@ def get_engine():
 
     return create_engine(
         str(settings.SQLALCHEMY_DATABASE_URI),
-        **DBPoolSettings.for_environment(settings.ENVIRONMENT).model_dump(),
+        **settings.DB_POOL.model_dump(),
         pool_pre_ping=True,
         pool_recycle=300,  # Recycle connections after 5 minutes
     )
