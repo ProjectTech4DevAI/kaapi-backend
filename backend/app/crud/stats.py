@@ -3,7 +3,7 @@ import re
 from sqlalchemy import text
 from sqlmodel import Session
 
-StatValue = str | int | float
+StatValue = str | int | float | None
 StatRow = dict[str, StatValue]
 
 
@@ -75,6 +75,88 @@ JOBS = """
     ORDER BY o.name, p.name, j.job_type
 """
 
+WEBHOOK_SUMMARY = """
+    SELECT
+        COUNT(*) FILTER (WHERE status <> 'REJECTED')                      AS sent,
+        COUNT(*) FILTER (WHERE status = 'REJECTED')                       AS rejected,
+        COUNT(*) FILTER (WHERE status = 'FAILED')                         AS failed,
+        ROUND(
+            100.0 * COUNT(*) FILTER (WHERE status = 'DELIVERED' AND attempt_count = 1)
+            / NULLIF(COUNT(*) FILTER (WHERE status <> 'REJECTED'), 0), 1
+        )::FLOAT AS first_attempt_success_pct,
+        ROUND(
+            100.0 * COUNT(*) FILTER (WHERE status = 'DELIVERED')
+            / NULLIF(COUNT(*) FILTER (WHERE status <> 'REJECTED'), 0), 1
+        )::FLOAT AS eventual_success_pct,
+        ROUND(
+            COALESCE(SUM(attempt_count - 1) FILTER (WHERE status <> 'REJECTED'), 0)::NUMERIC
+            / NULLIF(COUNT(*) FILTER (WHERE status <> 'REJECTED'), 0), 1
+        )::FLOAT AS retry_rate,
+        ROUND(
+            (percentile_cont(0.95) WITHIN GROUP (ORDER BY latency)
+                FILTER (WHERE status = 'DELIVERED' AND attempt_count = 1))::NUMERIC, 1
+        )::FLOAT AS p95_latency_ms,
+        COUNT(*) FILTER (
+            WHERE status = 'DELIVERED' AND attempt_count = 1 AND latency > 3000
+        ) AS slow_over_3s
+    FROM webhook_log
+    WHERE inserted_at >= now() - INTERVAL '24 hours'
+"""
+
+
+WEBHOOK_FAILURES = """
+    SELECT
+        o.name AS organization,
+        p.name AS project,
+        COUNT(*) FILTER (WHERE w.status = 'FAILED') AS failed_24h
+    FROM webhook_log w
+    LEFT JOIN organization o ON w.organization_id = o.id
+    LEFT JOIN project p ON w.project_id = p.id
+    WHERE w.inserted_at >= now() - INTERVAL '24 hours'
+    GROUP BY o.name, p.name
+    HAVING COUNT(*) FILTER (WHERE w.status = 'FAILED') > 0
+    ORDER BY failed_24h DESC
+"""
+
+
+WEBHOOK_FAILING_ENDPOINTS = """
+    SELECT
+        split_part(split_part(url, '?', 1), '#', 1) AS endpoint,
+        COUNT(*) FILTER (WHERE status = 'FAILED') AS failures_24h,
+        (array_agg(status_code ORDER BY inserted_at DESC)
+            FILTER (WHERE status = 'FAILED'))[1] AS last_status_code,
+        to_char(
+            MIN(inserted_at) FILTER (WHERE status = 'FAILED'), 'YYYY-MM-DD HH24:MI'
+        ) AS failing_since
+    FROM webhook_log
+    WHERE inserted_at >= now() - INTERVAL '24 hours'
+    GROUP BY endpoint
+    HAVING COUNT(*) FILTER (WHERE status = 'FAILED') > 5
+    ORDER BY failures_24h DESC
+"""
+
+WEBHOOK_RETRY_RATE_BY_ENDPOINT = """
+    SELECT
+        split_part(split_part(url, '?', 1), '#', 1) AS endpoint,
+        COUNT(*) AS sent_24h,
+        ROUND(SUM(attempt_count - 1)::NUMERIC / NULLIF(COUNT(*), 0), 1)::FLOAT AS retry_rate
+    FROM webhook_log
+    WHERE inserted_at >= now() - INTERVAL '24 hours'
+      AND status <> 'REJECTED'
+    GROUP BY endpoint
+    HAVING COUNT(*) >= 10
+    ORDER BY retry_rate DESC
+    LIMIT 10
+"""
+
+# Posted as a separate Discord message from the rest of the daily digest.
+WEBHOOK_SECTION_TITLES = {
+    "Webhook Summary",
+    "Webhook Failures",
+    "Failing Endpoints",
+    "Webhook Retry Rate by Endpoint",
+}
+
 _SIMPLE_COUNT = """
     SELECT
         o.name AS organization,
@@ -116,6 +198,12 @@ def get_daily_stats(*, session: Session) -> dict[str, list[StatRow]]:
         "LLM Tokens": _rows(session, LLM_TOKENS),
         "LLM Modality": _rows(session, LLM_MODALITY),
         "Jobs by Type": _rows(session, JOBS),
+        "Webhook Summary": _rows(session, WEBHOOK_SUMMARY),
+        "Webhook Failures": _rows(session, WEBHOOK_FAILURES),
+        "Failing Endpoints": _rows(session, WEBHOOK_FAILING_ENDPOINTS),
+        "Webhook Retry Rate by Endpoint": _rows(
+            session, WEBHOOK_RETRY_RATE_BY_ENDPOINT
+        ),
     }
     for label, table in SIMPLE_COUNT_TABLES.items():
         stats[label] = _rows(session, _simple_count_sql(table))

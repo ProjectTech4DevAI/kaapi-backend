@@ -297,7 +297,34 @@ def test_daily_stats_cron_job_success(
 
     assert response.status_code == 200
     assert response.json() == stats
-    post.assert_called_once()
+    post.assert_called_once()  # no webhook sections present -> single message
+
+
+def test_daily_stats_cron_job_posts_webhook_sections_as_separate_message(
+    client: TestClient,
+    superuser_api_key: TestAuthContext,
+) -> None:
+    """Webhook stats are a distinct Discord message from the rest of the digest."""
+    stats = {
+        "LLM Calls": [
+            {"organization": "Acme", "project": "Alpha", "calls_24h": 1, "calls_7d": 2}
+        ],
+        "Webhook Summary": [{"sent": 1, "rejected": 0, "failed": 0}],
+    }
+    with (
+        patch("app.api.routes.cron.get_daily_stats", return_value=stats),
+        patch("app.api.routes.cron.post_to_discord") as post,
+    ):
+        response = client.get(
+            f"{settings.API_V1_STR}/cron/daily-stats",
+            headers={"X-API-KEY": superuser_api_key.key},
+        )
+
+    assert response.status_code == 200
+    assert post.call_count == 2
+    first_fields, second_fields = (call.args[0] for call in post.call_args_list)
+    assert [f["name"] for f in first_fields] == ["LLM Calls"]
+    assert [f["name"] for f in second_fields] == ["Webhook Summary"]
 
 
 def test_daily_stats_cron_job_requires_superuser(

@@ -41,6 +41,7 @@ from app.core.telemetry.constants import (
     CALLBACK_REQUEST_BODY_SIZE,
     CALLBACK_RESPONSE_STATUS_CODE,
 )
+from app.core.telemetry.metrics import record_webhook_delivery
 from app.core import security
 from app.core.audio_utils import AudioRef
 from app.core.config import settings
@@ -636,6 +637,15 @@ def send_callback(
             attempt_count=0,
             error=str(ve),
         )
+        record_webhook_delivery(
+            status=WebhookDeliveryStatusEnum.REJECTED.value,
+            first_attempt=True,
+            resource_type=resource_type.value if resource_type else None,
+            url=callback_url,
+            status_code=None,
+            organization_id=organization_id,
+            project_id=project_id,
+        )
         return False
     log_payload = {k: v for k, v in data.items() if k != CALLBACK_USER_DATA_KEY}
     span = trace.get_current_span()
@@ -665,6 +675,17 @@ def send_callback(
                     latency=latency,
                     response_text=response.text,
                 )
+                record_webhook_delivery(
+                    status=WebhookDeliveryStatusEnum.DELIVERED.value,
+                    first_attempt=attempt_count <= 1,
+                    resource_type=resource_type.value if resource_type else None,
+                    url=callback_url,
+                    status_code=response.status_code,
+                    organization_id=organization_id,
+                    project_id=project_id,
+                    duration_ms=latency,
+                    retries=attempt_count - 1,
+                )
                 return True
     except requests.RequestException as e:
         latency = (time.perf_counter() - started_at) * 1000
@@ -683,6 +704,18 @@ def send_callback(
             latency=latency,
             response_text=e.response.text if e.response is not None else None,
             error=str(e),
+        )
+        record_webhook_delivery(
+            status=WebhookDeliveryStatusEnum.FAILED.value,
+            first_attempt=attempt_count <= 1,
+            resource_type=resource_type.value if resource_type else None,
+            url=callback_url,
+            status_code=status,
+            organization_id=organization_id,
+            project_id=project_id,
+            duration_ms=latency,
+            # attempt_count is 0 if the first attempt raised before the loop body ran.
+            retries=max(attempt_count - 1, 0),
         )
         return False
 

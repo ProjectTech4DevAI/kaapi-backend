@@ -35,9 +35,32 @@ class DiscordEmbed(TypedDict):
     fields: list[EmbedField]
 
 
+# Full-column overrides checked before the generic "_24h"/"_7d" suffix stripping below,
+# for columns whose raw SQL name isn't self-explanatory in a Discord table/list.
+FULL_COLUMN_LABELS = {"retry_rate": "avg retries / delivery"}
+VERTICAL_LABELS = {"retry_rate": "average retries per delivery attempt"}
+
+
 def _column_label(column: str) -> str:
+    if column in FULL_COLUMN_LABELS:
+        return FULL_COLUMN_LABELS[column]
     suffix = column.rsplit("_", 1)[-1]
     return COLUMN_LABELS.get(suffix, column)
+
+
+# Groups a vertical summary's metrics into counts / rates / latency blocks, blank-line
+# separated, so e.g. "Webhook Summary" doesn't read as one undifferentiated list.
+_VERTICAL_GROUPS = (
+    lambda c: c.endswith("_pct") or c == "retry_rate",
+    lambda c: c.endswith("_ms") or c.startswith("slow_"),
+)
+
+
+def _vertical_group(column: str) -> int:
+    for group, matches in enumerate(_VERTICAL_GROUPS, start=1):
+        if matches(column):
+            return group
+    return 0
 
 
 def format_sections(stats: dict[str, list[StatRow]]) -> list[EmbedField]:
@@ -47,6 +70,34 @@ def format_sections(stats: dict[str, list[StatRow]]) -> list[EmbedField]:
     for title, rows in stats.items():
         if not rows:
             inactive_titles.append(title)
+            continue
+
+        # A single aggregate row has no column to group by, so render it as a vertical
+        # key: value list instead of a one-row table. Checked on string values, not the
+        # numeric/text split below, since that split would treat a NULL metric as text.
+        if len(rows) == 1 and not any(isinstance(v, str) for v in rows[0].values()):
+            row = rows[0]
+            labels = {c: VERTICAL_LABELS.get(c, c) for c in row}
+            label_width = max(len(label) for label in labels.values())
+
+            def cell(column: str, row: StatRow = row) -> str:
+                value = row[column]
+                if value is None:
+                    return "—"
+                if column == "retry_rate":
+                    return f"{value:,} (each delivery averaged {value:,} retries in that window)"
+                return f"{value:,}"
+
+            lines: list[str] = []
+            prev_group = _vertical_group(next(iter(row)))
+            for c in row:
+                group = _vertical_group(c)
+                if group != prev_group:
+                    lines.append("")
+                lines.append(f"{labels[c].ljust(label_width)}  {cell(c)}")
+                prev_group = group
+
+            fields.append({"name": title, "value": f"```\n{chr(10).join(lines)}\n```"})
             continue
 
         columns = list(rows[0].keys())

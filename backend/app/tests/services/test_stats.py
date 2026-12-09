@@ -49,6 +49,35 @@ def test_format_sections_groups_empty_sections_into_one_field():
     )
 
 
+def test_format_sections_renders_single_aggregate_row_vertically():
+    stats = {
+        "Webhook Summary": [
+            {
+                "sent": 6,
+                "rejected": 0,
+                "failed": 4,
+                "first_attempt_success_pct": 33.3,
+                "retry_rate": 2.0,
+                "p95_latency_ms": None,
+            }
+        ],
+    }
+    value = format_sections(stats)[0]["value"]
+    lines = value.strip("`\n").splitlines()
+    # one line per column, no shared header row to collide on; blank lines group
+    # counts / rates / latency so an 8-metric summary doesn't read as one wall of text
+    assert lines == [
+        "sent                                  6",
+        "rejected                              0",
+        "failed                                4",
+        "",
+        "first_attempt_success_pct             33.3",
+        "average retries per delivery attempt  2.0 (each delivery averaged 2.0 retries in that window)",
+        "",
+        "p95_latency_ms                        —",
+    ]
+
+
 def test_format_sections_does_not_truncate_long_model_names():
     stats = {
         "LLM Tokens": [
