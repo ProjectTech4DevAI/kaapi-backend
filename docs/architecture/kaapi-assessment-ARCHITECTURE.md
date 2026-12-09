@@ -31,13 +31,10 @@ everything), or both (screen first, then grade what passed). See §7.
 `POST /assessments` serves two methods. The shape of `input.data` picks one; there
 is no mode flag.
 
-| | **RESPONSE** | **BATCH** |
-|---|---|---|
-| Submissions | One | Many |
-| Model calls | Direct provider calls, all stages in one Celery task | Provider Batch API, one batch per stage |
-| Use it when | You need a fast answer for a single item | You are grading in bulk |
-| `callback_url` | Required | Optional |
-| Result | Webhook only | Webhook, or poll `GET /assessments/{id}` |
+| Method | Description |
+|---|---|
+| **RESPONSE** | &bull; One submission per request<br>&bull; `input.data` is a single row object<br>&bull; Direct provider calls, all stages in one Celery task<br>&bull; Use it when you need a fast answer for a single item<br>&bull; `callback_url` is required<br>&bull; Result arrives on the webhook only |
+| **BATCH** | &bull; Many submissions per request<br>&bull; `input.data` is a list of rows, or `input.submission_doc_id` points to an uploaded file<br>&bull; Provider Batch API, one batch per stage<br>&bull; Use it when you are grading in bulk<br>&bull; `callback_url` is optional<br>&bull; Result arrives on the webhook, or by polling `GET /assessments/{id}` |
 
 Both return `200` immediately with `assessment_id` and `status: PROCESSING`; neither
 waits on a model. The input of each method is explained in §6, and how each one
