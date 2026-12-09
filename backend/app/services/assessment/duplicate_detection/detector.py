@@ -23,6 +23,7 @@ import logging
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http import HTTPStatus
 from typing import Any
 
 import requests
@@ -144,10 +145,15 @@ class DuplicateDetector(GoogleGCPProvider):
 
         except requests.RequestException as exc:
             status = getattr(exc.response, "status_code", None)
+            hint = (
+                "Rate limited by Vertex, retry later."
+                if status == HTTPStatus.TOO_MANY_REQUESTS
+                else "Check the corpus name, its region and the service account's access."
+            )
 
             error = (
                 f"[VERTEX] Corpus search failed (code: {status or type(exc).__name__}). "
-                f"Check the corpus name, its region and the service account's access."
+                f"{hint}"
             )
 
             # Warning only: the service raises the labelled Sentry issue for this failure.
