@@ -8,12 +8,11 @@ from app.models import User, UserCreate
 
 def get_engine():
     """Get database engine with current settings."""
-    # Import settings dynamically to get the current instance
-    from app.core.config import settings
-
     return create_engine(
         str(settings.SQLALCHEMY_DATABASE_URI),
-        **settings.DB_POOL.model_dump(),
+        pool_size=settings.DB_POOL_SIZE,
+        max_overflow=settings.DB_MAX_OVERFLOW,
+        pool_timeout=settings.DB_POOL_TIMEOUT,
         pool_pre_ping=True,
         pool_recycle=300,  # Recycle connections after 5 minutes
     )
