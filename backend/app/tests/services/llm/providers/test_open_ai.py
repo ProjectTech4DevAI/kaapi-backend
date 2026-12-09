@@ -17,6 +17,7 @@ from app.models.llm.request import ConversationConfig
 
 from app.services.llm.providers.open_ai import OpenAIProvider
 from app.tests.utils.openai import mock_openai_response
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 class TestOpenAIProvider:
@@ -400,7 +401,7 @@ class TestOpenAIDecision:
             provider="openai-native",
             type=CompletionType.DECISION,
             params={
-                "model": "gpt-6-luna",
+                "model": OPENAI_DEFAULT_MODEL,
                 "decision_type": "classification",
                 "questions": [
                     {
@@ -469,7 +470,7 @@ class TestOpenAIDecision:
         path = mock_client.post.call_args.args[0]
         body = mock_client.post.call_args.kwargs["body"]
         assert path == "/decisions"
-        assert body["model"] == "gpt-6-luna"
+        assert body["model"] == OPENAI_DEFAULT_MODEL
         assert "decision_type" not in body
         assert body["questions"] == decision_config.params["questions"]
         assert body["input"] == [

@@ -26,7 +26,7 @@ from app.models.assessment import (
 from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
 from app.tests.utils.auth import TestAuthContext
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
 from app.utils import _post_callback, create_callback_session
 
@@ -206,7 +206,9 @@ class TestSubmitRoute:
                 "max_num_results",
             ),
             (
-                _blob_dict(schema=STRICT_SCHEMA, provider="openai", model="gpt-4o"),
+                _blob_dict(
+                    schema=STRICT_SCHEMA, provider="openai", model=OPENAI_DEFAULT_MODEL
+                ),
                 "google-gcp",
             ),
             (

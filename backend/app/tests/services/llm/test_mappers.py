@@ -34,7 +34,7 @@ from app.services.llm.mappers import (
     transform_kaapi_config_to_native,
     voice_to_id,
 )
-from app.tests.utils.test_data import build_decision_config_blob
+from app.tests.utils.test_data import build_decision_config_blob, OPENAI_DEFAULT_MODEL
 
 
 class TestMapKaapiToOpenAIParams:
@@ -98,7 +98,7 @@ class TestMapKaapiToOpenAIParams:
     def test_reasoning_mapping_for_reasoning_models(self, db: Session):
         """Test reasoning parameter mapping to OpenAI format for reasoning-capable models."""
         kaapi_params = TextLLMParams(
-            model="gpt-5",
+            model=OPENAI_DEFAULT_MODEL,
             reasoning="high",
         )
 
@@ -106,7 +106,7 @@ class TestMapKaapiToOpenAIParams:
             session=db, kaapi_params=kaapi_params.model_dump(exclude_none=True)
         )
 
-        assert result["model"] == "gpt-5"
+        assert result["model"] == OPENAI_DEFAULT_MODEL
         assert result["reasoning"] == {"effort": "high"}
         assert "temperature" not in result
         # Unset temperature never reaches the mapper, so no spurious
@@ -148,7 +148,7 @@ class TestMapKaapiToOpenAIParams:
     def test_temperature_suppressed_for_reasoning_models(self, db: Session):
         """Test that temperature is suppressed with warning for reasoning models when reasoning is set."""
         kaapi_params = TextLLMParams(
-            model="gpt-5",
+            model=OPENAI_DEFAULT_MODEL,
             temperature=0.7,
             reasoning="high",
         )
@@ -157,7 +157,7 @@ class TestMapKaapiToOpenAIParams:
             session=db, kaapi_params=kaapi_params.model_dump(exclude_none=True)
         )
 
-        assert result["model"] == "gpt-5"
+        assert result["model"] == OPENAI_DEFAULT_MODEL
         assert result["reasoning"] == {"effort": "high"}
         assert "temperature" not in result
         assert len(warnings) == 1
@@ -184,7 +184,7 @@ class TestMapKaapiToOpenAIParams:
     def test_summary_mapping_for_reasoning_models(self, db: Session):
         """Test summary maps into reasoning block alongside effort for reasoning models."""
         kaapi_params = TextLLMParams(
-            model="gpt-5",
+            model=OPENAI_DEFAULT_MODEL,
             effort="high",
             summary="detailed",
         )
@@ -193,7 +193,7 @@ class TestMapKaapiToOpenAIParams:
             session=db, kaapi_params=kaapi_params.model_dump(exclude_none=True)
         )
 
-        assert result["model"] == "gpt-5"
+        assert result["model"] == OPENAI_DEFAULT_MODEL
         assert result["reasoning"] == {"effort": "high", "summary": "detailed"}
 
     def test_top_p_forwarded_for_non_reasoning_models(self, db: Session):
@@ -207,7 +207,9 @@ class TestMapKaapiToOpenAIParams:
         assert warnings == []
 
     def test_top_p_suppressed_for_reasoning_models(self, db: Session):
-        kaapi_params = TextLLMParams(model="gpt-5", top_p=0.9, temperature=None)
+        kaapi_params = TextLLMParams(
+            model=OPENAI_DEFAULT_MODEL, top_p=0.9, temperature=None
+        )
 
         result, warnings = map_kaapi_to_openai_params(
             session=db, kaapi_params=kaapi_params.model_dump(exclude_none=True)
@@ -1869,7 +1871,7 @@ class TestDecisionMapping:
         assert native.provider == "openai-native"
         assert native.type == "decision"
         assert native.params == {
-            "model": "gpt-6-luna",
+            "model": OPENAI_DEFAULT_MODEL,
             "decision_type": "classification",
             "questions": [
                 {
