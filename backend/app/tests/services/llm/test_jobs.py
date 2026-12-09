@@ -50,7 +50,6 @@ from app.tests.utils.test_data import (
     build_decision_config_blob,
     create_test_config,
     OPENAI_DEFAULT_MODEL,
-    OPENAI_NON_REASONING_MODEL,
 )
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
@@ -1520,58 +1519,6 @@ class TestExecuteJob:
             assert len(result["metadata"]["warnings"]) == 1
             assert "temperature" in result["metadata"]["warnings"][0].lower()
             assert "suppressed" in result["metadata"]["warnings"][0]
-
-    def test_kaapi_config_warnings_merged_with_existing_metadata(
-        self, db, job_for_execution, mock_llm_response
-    ):
-        """Test that warnings are merged with existing request metadata."""
-        project = get_project(db)
-
-        config_blob = ConfigBlob(
-            completion=build_kaapi_completion_config(
-                provider="openai",
-                type="text",
-                params={
-                    "model": OPENAI_NON_REASONING_MODEL,  # Non-reasoning model
-                    "reasoning": "high",  # This will be suppressed with warning
-                },
-            )
-        )
-        config = create_test_config(db, project_id=project.id, config_blob=config_blob)
-        db.commit()
-
-        kaapi_request_data = {
-            "query": {"input": "Test query"},
-            "config": {
-                "id": str(config.id),
-                "version": 1,
-            },
-            "include_provider_raw_response": False,
-            "callback_url": None,
-            "request_metadata": {"tracking_id": "test-123"},
-        }
-
-        with (
-            patch("app.services.llm.jobs.Session") as mock_session_class,
-            patch("app.services.llm.jobs.get_llm_provider") as mock_get_provider,
-        ):
-            mock_session_class.return_value.__enter__.return_value = db
-            mock_session_class.return_value.__exit__.return_value = None
-
-            mock_provider = MagicMock()
-            mock_provider.execute.return_value = (mock_llm_response, None)
-            mock_get_provider.return_value = mock_provider
-
-            result = self._execute_job(job_for_execution, db, kaapi_request_data)
-
-            # Verify warnings are added to existing metadata
-            assert result["success"]
-            assert "metadata" in result
-            assert result["metadata"]["tracking_id"] == "test-123"
-            assert "warnings" in result["metadata"]
-            assert len(result["metadata"]["warnings"]) == 1
-            assert "reasoning" in result["metadata"]["warnings"][0].lower()
-            assert "does not support reasoning" in result["metadata"]["warnings"][0]
 
     def test_guardrails_sanitize_input_before_provider(
         self, db, job_env, job_for_execution

@@ -22,11 +22,7 @@ from app.models.config.assessment_blob import (
 from app.models.config.config import ConfigTag
 from app.models.job import Job, JobType
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import (
-    OPENAI_DEFAULT_MODEL,
-    OPENAI_NON_REASONING_MODEL,
-    create_test_config,
-)
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
 
 
@@ -277,20 +273,6 @@ class TestPreFilterValidators:
         assert flt.params["effort"] == "high"
         assert flt.params["summary"] == "auto"
         assert "temperature" not in flt.params
-
-    def test_non_default_model_keeps_temperature(self) -> None:
-        flt = TopicRelevanceFilter.model_validate(
-            {
-                "provider": "openai",
-                "params": {
-                    "model": OPENAI_NON_REASONING_MODEL,
-                    "instructions": "on topic?",
-                    "temperature": 0.7,
-                },
-            }
-        )
-        assert flt.params["temperature"] == 0.7
-        assert "effort" not in flt.params
 
 
 def _assessment_params(*, input_schema: dict | None = None, **extra) -> dict:

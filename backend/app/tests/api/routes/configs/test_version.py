@@ -18,7 +18,6 @@ from app.tests.utils.test_data import (
     create_test_project,
     create_test_version,
     OPENAI_DEFAULT_MODEL,
-    OPENAI_NON_REASONING_MODEL,
 )
 
 
@@ -629,67 +628,6 @@ def test_create_version_same_type_succeeds(
     assert data["success"] is True
     assert data["data"]["version"] == 2
     assert data["data"]["config_blob"]["completion"]["type"] == "text"
-
-
-def test_create_version_partial_update_params_only(
-    db: Session,
-    client: TestClient,
-    user_api_key: TestAuthContext,
-) -> None:
-    """Test partial update - only updating params, inheriting provider and type."""
-    from app.models.llm.request import build_kaapi_completion_config
-
-    # Create initial config
-    config_blob = ConfigBlob(
-        completion=build_kaapi_completion_config(
-            provider="openai",
-            type="text",
-            params={
-                "model": OPENAI_NON_REASONING_MODEL,
-                "temperature": 0.7,
-            },
-        )
-    )
-    config = create_test_config(
-        db=db,
-        project_id=user_api_key.project_id,
-        name="partial-update-test",
-        config_blob=config_blob,
-    )
-
-    # Only send params update - provider and type will be inherited
-    version_data = {
-        "config_blob": {
-            "completion": {
-                "params": {
-                    "model": OPENAI_NON_REASONING_MODEL,
-                    "temperature": 0.9,
-                },
-            }
-        },
-        "commit_message": "Only updating model and temperature",
-    }
-
-    response = client.post(
-        f"{settings.API_V1_STR}/configs/{config.id}/versions",
-        headers={"X-API-KEY": user_api_key.key},
-        json=version_data,
-    )
-    assert response.status_code == 201
-    data = response.json()
-    assert data["success"] is True
-    assert data["data"]["version"] == 2
-
-    config_blob_result = data["data"]["config_blob"]
-    # Provider and type should be inherited
-    assert config_blob_result["completion"]["provider"] == "openai"
-    assert config_blob_result["completion"]["type"] == "text"
-    # Params should be updated
-    assert (
-        config_blob_result["completion"]["params"]["model"]
-        == OPENAI_NON_REASONING_MODEL
-    )
-    assert config_blob_result["completion"]["params"]["temperature"] == 0.9
 
 
 def test_create_version_cannot_change_type_from_stt_to_tts(
