@@ -8,13 +8,16 @@ This module provides utilities for:
 """
 
 import base64
+import hashlib
 import json
 import logging
 from fastapi import HTTPException
 import os
 import secrets
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 import boto3
 import jwt
@@ -25,6 +28,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from jwt.exceptions import InvalidTokenError
 from passlib.context import CryptContext
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, and_, select
 
 from app.core.config import settings
@@ -311,6 +315,9 @@ class APIKeyManager:
         schemes=[HASH_ALGORITHM], deprecated="auto"
     )  # module-level context, shares the rounds config
 
+    # Per API worker process: sha256 of a key that passed bcrypt -> (api key id, verified at).
+    _verified: dict[str, tuple[UUID, float]] = {}
+
     @classmethod
     def generate(cls) -> tuple[str, str, str]:
         """
@@ -417,11 +424,33 @@ class APIKeyManager:
                 organization=organization,
             )
 
+            # bcrypt costs ~0.2s of CPU; a key verified recently skips it. The row is still read,
+            # so a deleted key stops working at once.
+            digest = hashlib.sha256(raw_key.encode()).hexdigest()
+            cached = cls._verified.get(digest)
+            if (
+                cached
+                and cached[0] == api_key_record.id
+                and time.monotonic() - cached[1] < settings.API_KEY_CACHE_SECONDS
+            ):
+                return auth_context
+
             # Verify the secret hash
             if cls.pwd_context.verify(secret, api_key_record.key_hash):
+                cls._verified[digest] = (api_key_record.id, time.monotonic())
                 return auth_context
 
             return None
+
+        except SQLAlchemyError as e:
+            # A busy database is not a bad key: 503 tells the client to retry instead of rotating its key.
+            logger.error(
+                f"[APIKeyManager.verify] Database error verifying API key: {str(e)}",
+                exc_info=True,
+            )
+            raise HTTPException(
+                status_code=503, detail="Service is busy. Please retry the request."
+            ) from e
 
         except Exception as e:
             logger.error(

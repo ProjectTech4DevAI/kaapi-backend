@@ -1,15 +1,22 @@
 """Tests for the duplicate-detection endpoint, its job runner and its detector."""
 
+import threading
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+import redis
+import requests
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.core.config import settings
+from app.core.feature_flags import FeatureFlag
 from app.crud.assessment import api
+from app.crud.feature_flag import create_feature_flag
 from app.models.assessment import (
     Assessment,
     AssessmentMethod,
@@ -22,6 +29,7 @@ from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import create_test_config
 from app.tests.utils.utils import random_lower_string
 from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
+from app.utils import _post_callback, create_callback_session
 
 URL = f"{settings.API_V1_STR}/assessments/duplicates"
 SERVICE = "app.services.assessment.duplicate_detection.service"
@@ -91,6 +99,21 @@ def _body(strict: dict, lenient: dict, **overrides) -> dict:
     }
     body.update(overrides)
     return body
+
+
+@pytest.fixture(autouse=True)
+def duplicate_detection_enabled(
+    db: Session, user_api_key: TestAuthContext, superuser_api_key: TestAuthContext
+) -> None:
+    """The route is gated by the DUPLICATE_DETECTION flag; enable it for both test projects."""
+    for auth in (user_api_key, superuser_api_key):
+        create_feature_flag(
+            session=db,
+            key=FeatureFlag.DUPLICATE_DETECTION.value,
+            organization_id=auth.organization_id,
+            project_id=auth.project_id,
+            enabled=True,
+        )
 
 
 @pytest.fixture
@@ -482,12 +505,19 @@ def worker(db: Session):
     sent: list[dict] = []
     _FakeDetector.outcome = None
 
-    def _capture(url, payload, webhook_secret=None, **_log_kwargs):
-        sent.append({"url": url, "payload": payload, "secret": webhook_secret})
+    def _capture(url, payload, webhook_secret=None, **log_kwargs):
+        sent.append(
+            {
+                "url": url,
+                "payload": payload,
+                "secret": webhook_secret,
+                "session": log_kwargs.get("session"),
+            }
+        )
         return True
 
     with (
-        patch.object(service, "Session", lambda _engine: _SessionCtx(db)),
+        patch.object(service, "Session", lambda _engine, **_kwargs: _SessionCtx(db)),
         patch.object(service, "DuplicateDetector", _FakeDetector),
         patch.object(service, "send_callback", side_effect=_capture),
     ):
@@ -531,6 +561,7 @@ class TestRunJob:
 
         [webhook] = worker.sent
         assert webhook["url"] == CALLBACK
+        assert webhook["session"] is worker.service._callbacks
         payload = webhook["payload"]
         assert payload["success"] is True
         assert payload["data"]["id"] == str(job_id)
@@ -867,3 +898,228 @@ class TestDetect:
             "strict": None,
             "lenient": "lenient broke",
         }
+
+
+class TestMockProviderCalls:
+    @pytest.fixture(autouse=True)
+    def mocked(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(settings, "DEDUP_MOCK_PROVIDER_CALLS", True)
+        with patch(f"{DETECTOR}.time.sleep") as sleep:
+            yield sleep
+
+    def test_search_returns_mock_entries_without_calling_vertex(self, detector) -> None:
+        found, error = detector.search(["projects/p/locations/l/ragCorpora/1"], "q", 2)
+
+        assert (found, error) == (["Mock corpus entry 1", "Mock corpus entry 2"], None)
+        detector.http.post.assert_not_called()
+
+    def test_strict_cites_the_first_mock_entry_without_calling_the_model(
+        self, detector, mocked
+    ) -> None:
+        detector.execute = lambda **_: pytest.fail("the model must not be called")
+
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+
+        assert error is None
+        assert verdict.model_dump() == {
+            "is_duplicate": True,
+            "citation": "Mock corpus entry 1",
+        }
+        mocked.assert_called_once()
+
+    def test_lenient_scores_the_first_mock_entry_highest(self, detector) -> None:
+        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
+
+        assert error is None
+        assert [match.model_dump() for match in matches] == [
+            {"score": 5, "citation": "Mock corpus entry 1"}
+        ]
+
+
+class TestCredentialCache:
+    @pytest.fixture(autouse=True)
+    def service(self):
+        from app.services.assessment.duplicate_detection import service
+
+        service._credentials.clear()
+        yield service
+        service._credentials.clear()
+
+    def _read(self, service):
+        return service._cached_credential(
+            session=None, org_id=1, project_id=1, provider="google-gcp"
+        )
+
+    def test_a_credential_is_decrypted_again_only_when_its_row_changes(
+        self, service
+    ) -> None:
+        first, changed = datetime(2026, 1, 1), datetime(2026, 1, 2)
+
+        with (
+            patch.object(
+                service,
+                "get_credential_updated_at",
+                side_effect=[first, first, changed],
+            ),
+            patch.object(
+                service,
+                "get_provider_credential",
+                side_effect=[{"key": "old"}, {"key": "new"}],
+            ) as decrypt,
+        ):
+            values = [self._read(service) for _ in range(3)]
+
+        assert values == [{"key": "old"}, {"key": "old"}, {"key": "new"}]
+        assert decrypt.call_count == 2
+
+    def test_a_credential_that_is_not_an_object_is_none(self, service) -> None:
+        with (
+            patch.object(
+                service, "get_credential_updated_at", return_value=datetime(2026, 1, 1)
+            ),
+            patch.object(service, "get_provider_credential", return_value="raw"),
+        ):
+            assert self._read(service) is None
+
+
+class _FakeRedis:
+    """Dict-backed stand-in for the worker's Redis client; can fail every call."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.store: dict[str, str] = {}
+        self.fail = fail
+
+    def get(self, key: str) -> str | None:
+        if self.fail:
+            raise redis.RedisError("down")
+        return self.store.get(key)
+
+    def set(self, key: str, value: str) -> None:
+        if self.fail:
+            raise redis.RedisError("down")
+        self.store[key] = value
+
+
+class TestConfigBlobCache:
+    @pytest.fixture
+    def strict_run(self, db: Session, user_api_key: TestAuthContext) -> AssessmentRun:
+        job_id = _seed_job(db, user_api_key, AssessmentStatus.PENDING)
+        return _runs(db, job_id)["strict"]
+
+    def _blob(self, db: Session, run: AssessmentRun, auth: TestAuthContext):
+        from app.services.assessment.duplicate_detection import service
+
+        return service._config_blob(session=db, run=run, project_id=auth.project_id)
+
+    def test_a_cached_version_is_read_from_redis(
+        self, db: Session, user_api_key, strict_run
+    ) -> None:
+        fake = _FakeRedis()
+
+        with patch(f"{SERVICE}._redis", fake):
+            first = self._blob(db, strict_run, user_api_key)
+            with patch(
+                f"{SERVICE}.api.get_config_blob",
+                side_effect=AssertionError("the database must not be read"),
+            ):
+                second = self._blob(db, strict_run, user_api_key)
+
+        assert second == first
+        assert len(fake.store) == 1
+
+    def test_a_stale_cached_value_is_replaced_from_the_database(
+        self, db: Session, user_api_key, strict_run
+    ) -> None:
+        fake = _FakeRedis()
+
+        with patch(f"{SERVICE}._redis", fake):
+            expected = self._blob(db, strict_run, user_api_key)
+            [key] = fake.store
+            fake.store[key] = '{"stale": true}'
+
+            blob = self._blob(db, strict_run, user_api_key)
+
+        assert blob == expected
+        assert AssessmentConfigBlob.model_validate_json(fake.store[key]) == expected
+
+    def test_a_redis_failure_falls_back_to_the_database(
+        self, db: Session, user_api_key, strict_run
+    ) -> None:
+        with patch(f"{SERVICE}._redis", _FakeRedis(fail=True)):
+            blob = self._blob(db, strict_run, user_api_key)
+
+        assert blob == api.get_config_blob(
+            session=db, execution=strict_run, project_id=user_api_key.project_id
+        )
+
+
+@pytest.fixture
+def receiver():
+    """Local keep-alive HTTP server: /client-a sets a cookie; every request's Cookie header and client port is recorded."""
+    seen: list[dict] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append(
+                {
+                    "path": self.path,
+                    "cookie": self.headers.get("Cookie"),
+                    "port": self.client_address[1],
+                }
+            )
+            self.send_response(200)
+            if self.path == "/client-a":
+                self.send_header("Set-Cookie", "secret=client-a; Path=/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", seen=seen)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestCallbackSession:
+    # _post_callback is called directly: validate_callback_url rejects a local receiver.
+    def test_a_cookie_from_one_receiver_never_reaches_another(self, receiver) -> None:
+        session = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
+        _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
+        _post_callback(f"{receiver.url}/client-b", b"{}", None, session)
+
+        assert receiver.seen[1]["cookie"] is None
+        assert len(session.cookies) == 0
+
+    def test_a_plain_session_would_leak_the_cookie(self, receiver) -> None:
+        # Proves the receiver can catch a leak, so the test above is meaningful.
+        session = requests.Session()
+        _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
+        _post_callback(f"{receiver.url}/client-b", b"{}", None, session)
+
+        assert receiver.seen[1]["cookie"] == "secret=client-a"
+
+    def test_jobs_reuse_one_connection(self, receiver) -> None:
+        session = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
+        for _ in range(3):
+            _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
+
+        assert len({request["port"] for request in receiver.seen}) == 1
+
+    def test_worker_session_ignores_environment_proxies_and_sizes_the_pool(
+        self,
+    ) -> None:
+        from app.services.assessment.duplicate_detection import service
+
+        session = service._callbacks
+
+        assert session.trust_env is False
+        adapter = session.get_adapter("https://hook.example.com")
+        assert adapter._pool_maxsize == settings.DEDUP_CALLBACK_POOL_SIZE

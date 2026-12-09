@@ -629,8 +629,9 @@ class TestDecisionCall:
         [
             {"input": "Students in class.", "conversation": {"auto_create": True}},
             {"input": {"type": "image", "content": [PHOTO_INPUT["content"]] * 5}},
+            {"input": []},
         ],
-        ids=["conversation", "five_images"],
+        ids=["conversation", "five_images", "empty_list"],
     )
     def test_invalid_query_is_422(
         self, client, user_api_key_header, decision_config, mock_schedule, query

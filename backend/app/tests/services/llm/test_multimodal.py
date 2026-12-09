@@ -99,6 +99,20 @@ class TestResolveInputMultimodal:
         assert isinstance(result, MultiModalInput)
         assert len(result.parts) == 2
 
+    def test_multimodal_list_drops_blank_text(self):
+        inputs = [
+            TextInput(content=TextContent(value="  ")),
+            ImageInput(
+                content=ImageContent(
+                    format="base64", value="abc", mime_type="image/png"
+                )
+            ),
+        ]
+        result, error = resolve_input(inputs)
+        assert error is None
+        assert isinstance(result, MultiModalInput)
+        assert [type(part) for part in result.parts] == [ImageContent]
+
     def test_multimodal_list_with_audio_rejected(self):
         inputs = [
             TextInput(content=TextContent(value="hello")),

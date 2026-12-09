@@ -1,3 +1,4 @@
+import time
 from enum import StrEnum
 
 from fastapi import HTTPException
@@ -71,11 +72,13 @@ def require_permission(permission: Permission):
     return permission_checker
 
 
-def require_feature(flag: FeatureFlag):
+def require_feature(flag: FeatureFlag, cache_seconds: int = 0):
     """Dependency factory that gates a route behind a feature flag.
 
     Returns 403 when the flag is disabled for the caller's org/project,
     so callers can explicitly handle feature access denial.
+    cache_seconds > 0 reuses the flag's value per API worker process for that long,
+    so a hot route skips the DB lookup; a toggle then takes up to that long to apply.
 
     Usage::
 
@@ -83,6 +86,8 @@ def require_feature(flag: FeatureFlag):
             dependencies=[Depends(require_feature(FeatureFlag.ASSESSMENT))]
         )
     """
+    # (org_id, project_id) -> (enabled, checked at)
+    cached: dict[tuple[int, int], tuple[bool, float]] = {}
 
     def _check_with_session(auth_context: AuthContextDep, session: SessionDep):
         from app.core.feature_flags import is_enabled
@@ -90,16 +95,23 @@ def require_feature(flag: FeatureFlag):
         org_id = auth_context.organization.id if auth_context.organization else None
         project_id = auth_context.project.id if auth_context.project else None
 
-        if (
-            org_id is None
-            or project_id is None
-            or not is_enabled(
-                session=session,
-                flag=flag.value,
-                organization_id=org_id,
-                project_id=project_id,
-            )
-        ):
+        if org_id is None or project_id is None:
+            enabled = False
+        else:
+            hit = cached.get((org_id, project_id))
+            if hit and time.monotonic() - hit[1] < cache_seconds:
+                enabled = hit[0]
+            else:
+                enabled = is_enabled(
+                    session=session,
+                    flag=flag.value,
+                    organization_id=org_id,
+                    project_id=project_id,
+                )
+                if cache_seconds:
+                    cached[(org_id, project_id)] = (enabled, time.monotonic())
+
+        if not enabled:
             raise HTTPException(
                 status_code=403,
                 detail=f"Feature '{flag.value}' is not enabled for this org or project.",

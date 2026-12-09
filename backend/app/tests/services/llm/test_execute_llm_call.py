@@ -24,6 +24,7 @@ from app.models.llm.request import (
     ConfigBlob,
     LLMCallConfig,
     LlmCall,
+    PromptTemplate,
     build_kaapi_completion_config,
 )
 from app.services.llm.chain.types import BlockResult
@@ -298,6 +299,29 @@ class TestRecordCallTrue:
         assert result.llm_call_id == llm_call_crud.return_value.id
         started.assert_called_once()
         finished.assert_called_once()
+
+
+class TestEmptyTextInput:
+    @pytest.mark.parametrize("text", ["", "   "])
+    def test_blank_text_without_template_is_rejected(
+        self, db: Session, provider, text: str
+    ):
+        result = call(db, build_blob(TEXT_COMPLETION), text=text)
+
+        assert result.error == "Text input must not be empty."
+        provider.execute.assert_not_called()
+
+    def test_blank_text_with_template_reaches_provider(
+        self, db: Session, provider, provider_response
+    ):
+        provider.execute.return_value = (provider_response, None)
+        blob = build_blob(TEXT_COMPLETION)
+        blob.prompt_template = PromptTemplate(template="Say hello.{{input}}")
+
+        result = call(db, blob, text="")
+
+        assert result.error is None
+        assert provider.execute.call_args.kwargs["resolved_input"] == "Say hello."
 
 
 class TestGuardrailOutcome:

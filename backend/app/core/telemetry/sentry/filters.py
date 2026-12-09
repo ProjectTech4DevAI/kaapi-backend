@@ -41,6 +41,10 @@ _GENAI_CONTENT_KEYS: frozenset[str] = frozenset(
         "langfuse.trace.output",
     }
 )
+# Built once: the filter runs on every key of every event, log and transaction.
+_GENAI_CONTENT_PREFIXES: tuple[str, ...] = tuple(
+    f"{content_key}." for content_key in _GENAI_CONTENT_KEYS
+)
 
 _GENAI_SCRUB_MAX_DEPTH: int = 8
 
@@ -104,10 +108,7 @@ def _is_genai_content_key(key: object) -> bool:
     if not isinstance(key, str):
         return False
     lowered = key.lower()
-    return any(
-        lowered == content_key or lowered.startswith(f"{content_key}.")
-        for content_key in _GENAI_CONTENT_KEYS
-    )
+    return lowered in _GENAI_CONTENT_KEYS or lowered.startswith(_GENAI_CONTENT_PREFIXES)
 
 
 def scrub_genai_content(payload: object, depth: int = 0) -> None:

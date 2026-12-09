@@ -18,6 +18,7 @@ from app.models.llm.request import (
     ConfigBlob,
     InlineValidator,
     NativeCompletionConfig,
+    QueryParams,
     TextLLMParams,
     Validator,
     build_kaapi_completion_config,
@@ -223,6 +224,62 @@ class TestGuardrailEntryParsing:
         assert ref.is_enabled is False
         assert isinstance(inline, InlineValidator)
         assert inline.is_enabled is False
+
+
+class TestQueryParamsEmptyInput:
+    @pytest.mark.parametrize(
+        "input_value",
+        [
+            "hello",
+            # Blank text may be filled by a prompt_template; execute_llm_call checks it.
+            "",
+            {"type": "image", "content": {"value": "aGVsbG8="}},
+            [{"type": "pdf", "content": [{"value": "aGVsbG8="}]}],
+            {"type": "audio", "content": {"value": "aGVsbG8="}},
+            [
+                {"type": "image", "content": {"value": "aGVsbG8="}},
+                {"type": "text", "content": {"value": ""}},
+            ],
+        ],
+    )
+    def test_accepts_input_with_content(self, input_value: object) -> None:
+        assert QueryParams(input=input_value).input
+
+    @pytest.mark.parametrize(
+        ("input_value", "message"),
+        [
+            ([], "Input must contain at least one item."),
+            (
+                [{"type": "text", "content": {"value": "  "}}],
+                "Text input must not be empty.",
+            ),
+            (
+                {"type": "image", "content": {"value": "  "}},
+                "image input value must not be empty.",
+            ),
+            (
+                [{"type": "pdf", "content": [{"value": "aGVsbG8="}, {"value": ""}]}],
+                "pdf input value must not be empty.",
+            ),
+            (
+                {"type": "audio", "content": {"value": ""}},
+                "audio input value must not be empty.",
+            ),
+            (
+                [{"type": "image", "content": []}],
+                "image input must contain at least one file.",
+            ),
+            (
+                {"type": "pdf", "content": []},
+                "pdf input must contain at least one file.",
+            ),
+        ],
+    )
+    def test_rejects_input_without_content(
+        self, input_value: object, message: str
+    ) -> None:
+        with pytest.raises(ValidationError, match=message):
+            QueryParams(input=input_value)
 
 
 class TestDetectedLanguageTag:
