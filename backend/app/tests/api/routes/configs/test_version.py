@@ -17,8 +17,9 @@ from app.tests.utils.test_data import (
     create_test_config,
     create_test_project,
     create_test_version,
+    OPENAI_DEFAULT_MODEL,
+    OPENAI_NON_REASONING_MODEL,
 )
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def test_create_version_success(
@@ -644,7 +645,7 @@ def test_create_version_partial_update_params_only(
             provider="openai",
             type="text",
             params={
-                "model": OPENAI_DEFAULT_MODEL,
+                "model": OPENAI_NON_REASONING_MODEL,
                 "temperature": 0.7,
             },
         )
@@ -661,7 +662,7 @@ def test_create_version_partial_update_params_only(
         "config_blob": {
             "completion": {
                 "params": {
-                    "model": OPENAI_DEFAULT_MODEL,
+                    "model": OPENAI_NON_REASONING_MODEL,
                     "temperature": 0.9,
                 },
             }
@@ -684,7 +685,10 @@ def test_create_version_partial_update_params_only(
     assert config_blob_result["completion"]["provider"] == "openai"
     assert config_blob_result["completion"]["type"] == "text"
     # Params should be updated
-    assert config_blob_result["completion"]["params"]["model"] == OPENAI_DEFAULT_MODEL
+    assert (
+        config_blob_result["completion"]["params"]["model"]
+        == OPENAI_NON_REASONING_MODEL
+    )
     assert config_blob_result["completion"]["params"]["temperature"] == 0.9
 
 

@@ -60,9 +60,9 @@ from app.tests.utils.llm import text_llm_call_response
 from app.tests.utils.test_data import (
     create_test_config,
     create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
 )
 from app.tests.utils.utils import random_lower_string
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def _api_error(resp_body: dict) -> str:

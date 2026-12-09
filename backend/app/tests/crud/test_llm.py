@@ -33,8 +33,7 @@ from app.models.llm.request import (
 )
 from app.tests.utils.utils import get_project, get_organization
 from app.tests.utils.llm import create_llm_job
-from app.tests.utils.test_data import build_decision_config_blob
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
+from app.tests.utils.test_data import build_decision_config_blob, OPENAI_DEFAULT_MODEL
 
 
 @pytest.fixture

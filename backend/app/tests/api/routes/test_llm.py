@@ -24,14 +24,17 @@ from app.models.llm.request import (
 )
 from app.models.llm import LLMCallRequest
 from app.tests.utils.auth import TestAuthContext
-from app.tests.utils.test_data import build_decision_config_blob, create_test_config
+from app.tests.utils.test_data import (
+    build_decision_config_blob,
+    create_test_config,
+    OPENAI_DEFAULT_MODEL,
+)
 from app.tests.utils.llm import (
     create_decision_call_with_response,
     create_llm_job,
     create_llm_call_with_response,
     create_llm_call_with_audio_uri_response,
 )
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 @pytest.fixture

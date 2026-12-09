@@ -244,12 +244,11 @@ def _validate_model_or_raise(
         model_name=model_name,
     )
     if model_row is None and provider == ProviderEnum.OPENAI.value:
-        default_model = DEFAULT_TEXT_MODELS[ProviderEnum.OPENAI.value]
         raise HTTPException(
             status_code=400,
             detail=(
                 f"Model '{model_name}' is not supported for provider='{provider}'. "
-                f"Try the default model '{default_model}'."
+                f"Try the default model '{DEFAULT_TEXT_MODELS[ProviderEnum.OPENAI.value]}'."
             ),
         )
     if model_row is None:

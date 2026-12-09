@@ -48,6 +48,8 @@ from app.tests.utils.utils import (
 
 # Tracks the production default so tests follow it when it changes.
 OPENAI_DEFAULT_MODEL = DEFAULT_TEXT_MODELS["openai"]
+# Default is reasoning-capable and drops temperature, so sampling-param tests need this one.
+OPENAI_NON_REASONING_MODEL = "gpt-5.3-chat-latest"
 
 
 def create_test_organization(db: Session) -> Organization:

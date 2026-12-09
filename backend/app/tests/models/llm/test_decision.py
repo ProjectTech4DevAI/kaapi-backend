@@ -8,8 +8,8 @@ from app.models.llm.request import ConfigBlob, DecisionQueryParams, ImageInput
 from app.tests.utils.test_data import (
     DECISION_CLASSIFICATION_CHOICES,
     DECISION_NOUL_CHOICES,
+    OPENAI_DEFAULT_MODEL,
 )
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 PHOTO_URL = "https://example.com/media/classroom-photo.jpg"
 

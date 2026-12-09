@@ -26,9 +26,8 @@ from app.models.assessment import (
 from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
 from app.tests.utils.auth import TestAuthContext
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 from app.utils import _post_callback, create_callback_session
 
 URL = f"{settings.API_V1_STR}/assessments/duplicates"

@@ -29,9 +29,8 @@ from app.models.llm.request import (
 )
 from app.services.llm.chain.types import BlockResult
 from app.services.llm.jobs import execute_llm_call
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import get_project
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
 

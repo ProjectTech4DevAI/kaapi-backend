@@ -29,9 +29,9 @@ from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import (
     create_test_config,
     create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
 )
 from app.tests.utils.utils import random_lower_string
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 V2_EVALS = f"{settings.API_V2_STR}/evaluations"
 

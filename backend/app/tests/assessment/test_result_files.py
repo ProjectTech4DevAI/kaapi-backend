@@ -20,9 +20,8 @@ from app.services.assessment.api.result_files import (
     record_stage_dump,
 )
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 ONE_DAY_SECONDS = 86400
 

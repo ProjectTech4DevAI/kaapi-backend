@@ -20,8 +20,11 @@ from app.crud.evaluations.processing import (
 from app.models import BatchJob, EvaluationDataset, EvaluationRun, Organization, Project
 from app.models.batch_job import BatchJobType
 from app.models.evaluation import RunModeEnum
-from app.tests.utils.test_data import create_test_config, create_test_evaluation_dataset
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
+from app.tests.utils.test_data import (
+    create_test_config,
+    create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
+)
 
 
 class TestParseEvaluationOutput:

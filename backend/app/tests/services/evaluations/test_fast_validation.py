@@ -18,8 +18,8 @@ from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import (
     create_test_config,
     create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
 )
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def _config_with_template(db: Session, project_id: int, template: str | None) -> Config:

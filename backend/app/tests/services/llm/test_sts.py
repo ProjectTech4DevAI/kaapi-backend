@@ -45,8 +45,7 @@ from app.models.llm.sts import (
 from app.services.llm.chain.sts import DEFAULT_LLM_EFFORT
 from app.services.llm.chain.utils import DEFAULT_LLM_INSTRUCTIONS
 from app.tests.utils.auth import TestAuthContext
-from app.tests.utils.test_data import create_test_config
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 
 URL = "/api/v1/llm/chain/sts"
 

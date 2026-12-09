@@ -18,9 +18,8 @@ from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
 from app.services.assessment.api.results import build_detail, build_summary
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 _STORE = "app.services.assessment.api.results.get_cloud_storage"
 _ROWS = "app.services.assessment.api.submission_store.open_submission_rows"

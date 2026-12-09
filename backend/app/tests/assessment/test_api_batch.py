@@ -58,9 +58,8 @@ from app.services.assessment.api.batch import (
 )
 from app.services.assessment.api.results import build_result
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 OUTPUT_SCHEMA = {
     "type": "object",

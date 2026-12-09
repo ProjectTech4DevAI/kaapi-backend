@@ -18,8 +18,8 @@ from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import (
     create_test_config,
     create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
 )
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 ITERATIONS_URL = f"{settings.API_V2_STR}/evaluations/iterations"
 _ROUTE_VALIDATE = "app.api.routes.evaluations.v2.iteration.validate_callback_url"

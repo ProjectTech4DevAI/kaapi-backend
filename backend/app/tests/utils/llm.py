@@ -21,9 +21,8 @@ from app.models.llm.response import (
     TextOutput,
     Usage,
 )
-from app.tests.utils.test_data import build_decision_config_blob
+from app.tests.utils.test_data import build_decision_config_blob, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import get_organization, get_project
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def create_aged_llm_call(

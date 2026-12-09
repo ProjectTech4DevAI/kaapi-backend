@@ -22,9 +22,8 @@ from app.models.config.assessment_blob import (
 from app.models.config.config import ConfigTag
 from app.models.job import Job, JobType
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def _config(db, project_id):

@@ -12,8 +12,8 @@ from app.tests.utils.test_data import (
     build_decision_config_blob,
     create_test_config,
     create_test_project,
+    OPENAI_DEFAULT_MODEL,
 )
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def test_create_config_success(

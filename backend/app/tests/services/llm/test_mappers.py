@@ -34,8 +34,7 @@ from app.services.llm.mappers import (
     transform_kaapi_config_to_native,
     voice_to_id,
 )
-from app.tests.utils.test_data import build_decision_config_blob
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
+from app.tests.utils.test_data import build_decision_config_blob, OPENAI_DEFAULT_MODEL
 
 
 class TestMapKaapiToOpenAIParams:

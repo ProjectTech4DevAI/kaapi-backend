@@ -46,8 +46,12 @@ from app.services.llm.jobs import (
     _post_to_proxy,
 )
 from app.tests.utils.utils import get_project
-from app.tests.utils.test_data import build_decision_config_blob, create_test_config
-from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
+from app.tests.utils.test_data import (
+    build_decision_config_blob,
+    create_test_config,
+    OPENAI_DEFAULT_MODEL,
+    OPENAI_NON_REASONING_MODEL,
+)
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
 
@@ -1528,7 +1532,7 @@ class TestExecuteJob:
                 provider="openai",
                 type="text",
                 params={
-                    "model": OPENAI_DEFAULT_MODEL,  # Non-reasoning model
+                    "model": OPENAI_NON_REASONING_MODEL,  # Non-reasoning model
                     "reasoning": "high",  # This will be suppressed with warning
                 },
             )
