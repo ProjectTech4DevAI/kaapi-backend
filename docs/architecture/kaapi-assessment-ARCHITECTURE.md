@@ -635,6 +635,41 @@ HMAC-SHA256. Without one, requests are sent unsigned.
 
 ---
 
+## 13. Experimental: duplicate detection
+
+Duplicate detection checks one new submission against earlier entries and reports
+whether it is a duplicate. It lives under the same module and route tag
+(`Assessment (Experimental)`) but is a **separate flow**, not a stage of the §7
+pipeline:
+
+| | Assessments (§1 to §12) | Duplicate detection |
+|---|---|---|
+| Endpoint | `POST /assessments` | `POST /assessments/duplicates` |
+| Input | Rows with typed columns | One `query` text |
+| Config | One config, optional pre-filter and assessment | **Two** `ASSESSMENT` configs, `strict` and `lenient` |
+| Model call | Provider SDK or Batch API | Gemini with a Vertex AI RAG vector store (`google-gcp` only) |
+| Result | Per-row `AssessmentResult` | `strict` yes/no plus the matched entry, `lenient` ranked matches with scores |
+
+- **Two checks in one request.** *Strict* answers "is this an exact duplicate?"
+  against one vector store. *Lenient* answers "what is similar?" against another and
+  returns a score from 1 to 5 per match. They run at the same time.
+- **Feature-flagged.** Every route needs the `DUPLICATE_DETECTION` feature flag.
+- **Async, webhook delivery.** `POST` returns `202` with a job id (an
+  `assessment_id`) and status `PENDING`; the result is POSTed to the required
+  `callback_url`, signed the same way as §11.2. `GET /assessments/duplicates/{id}`
+  returns one job's status and results so far, for a single lookup after a missed
+  webhook.
+- **Citations are never invented.** The model cites candidates by label (`C1`,
+  `C2`, ...) and the code swaps each label for the stored entry's full text. A label
+  the model was not given is an error for that check.
+- **Validated at submit.** A config that cannot run a check (wrong provider, missing
+  params or output fields) is rejected with `422`.
+
+Check design, config fields, scoring and examples live in the service README:
+[duplicate_detection/README.md](../../backend/app/services/assessment/duplicate_detection/README.md).
+
+---
+
 ## Related
 
 - `kaapi-evaluations-ARCHITECTURE.md`: the sibling module that scores a model
