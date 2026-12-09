@@ -31,10 +31,13 @@ everything), or both (screen first, then grade what passed). See §7.
 `POST /assessments` serves two methods. The shape of `input.data` picks one; there
 is no mode flag.
 
-- **RESPONSE**: one submission, answered with direct provider calls. Use it when
-  you need a fast answer for a single item.
-- **BATCH**: many submissions, graded through the provider's Batch API. Use it for
-  bulk work.
+| | **RESPONSE** | **BATCH** |
+|---|---|---|
+| Submissions | One | Many |
+| Model calls | Direct provider calls, all stages in one Celery task | Provider Batch API, one batch per stage |
+| Use it when | You need a fast answer for a single item | You are grading in bulk |
+| `callback_url` | Required | Optional |
+| Result | Webhook only | Webhook, or poll `GET /assessments/{id}` |
 
 Both return `200` immediately with `assessment_id` and `status: PROCESSING`; neither
 waits on a model. The input of each method is explained in §6, and how each one
@@ -64,14 +67,8 @@ sequenceDiagram
     W->>Hook: POST result (§11)
 ```
 
-The result reaches the client in one of two ways:
-
-- **Webhook**: the finished result is POSTed to `callback_url` (§11). Required for
-  RESPONSE, optional for BATCH.
-- **Polling (BATCH only)**: `GET /assessments/{id}` returns the run's status plus
-  every row produced so far, in the same shape as the webhook items.
-  `GET /assessments` lists runs (summary only, no rows). For a RESPONSE
-  assessment, `GET /assessments/{id}` returns `422`.
+The finished result is POSTed to `callback_url` (§11). It is required for RESPONSE
+and optional for BATCH.
 
 ---
 
@@ -504,7 +501,7 @@ cannot write outside its own project. Key helpers live in
 ## 11. Delivery: webhook callback
 
 The finished result is delivered by **POSTing to the request's `callback_url`**.
-(Polling a BATCH run is described in §3 and is not a delivery channel.) Both
+Both
 methods use the same sender, `send_callback`
 ([callbacks.py](../../backend/app/services/assessment/api/callbacks.py)), and the
 same envelope.
