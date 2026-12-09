@@ -18,7 +18,7 @@ from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
 from app.services.assessment.api.results import build_detail, build_summary
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
 
 _STORE = "app.services.assessment.api.results.get_cloud_storage"
@@ -42,7 +42,7 @@ def _config(db, project_id):
             "assessment": {
                 "provider": "openai",
                 "type": "text",
-                "params": {"model": "gpt-4o", "submission": "Assess {a}"},
+                "params": {"model": OPENAI_DEFAULT_MODEL, "submission": "Assess {a}"},
             },
         }
     )
@@ -66,7 +66,7 @@ def _bag(total: int, **overrides) -> BatchRunState:
         "counters": {},
         "gate_passed": [True] * total,
         "provider": "openai",
-        "model": "gpt-4o",
+        "model": OPENAI_DEFAULT_MODEL,
         "input_schema": {"a": {"type": "text"}},
         "callback_url": None,
         "request_metadata": None,
