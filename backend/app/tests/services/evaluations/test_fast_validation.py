@@ -18,16 +18,17 @@ from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import (
     create_test_config,
     create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
 )
 
 
 def _config_with_template(db: Session, project_id: int, template: str | None) -> Config:
-    """Text-OpenAI Kaapi config; no model row, to dodge a SQLAlchemy ARRAY-enum bug."""
+    """Text-OpenAI Kaapi config."""
     blob = ConfigBlob(
         completion=build_kaapi_completion_config(
             provider="openai",
             type="text",
-            params={"model": "gpt-4o-fast-eval-test", "temperature": 0.7},
+            params={"model": OPENAI_DEFAULT_MODEL, "temperature": 0.7},
         ),
         prompt_template=PromptTemplate(template=template) if template else None,
     )

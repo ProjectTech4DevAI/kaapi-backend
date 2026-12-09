@@ -24,7 +24,11 @@ from app.models.llm.request import (
 )
 from app.models.llm import LLMCallRequest
 from app.tests.utils.auth import TestAuthContext
-from app.tests.utils.test_data import build_decision_config_blob, create_test_config
+from app.tests.utils.test_data import (
+    build_decision_config_blob,
+    create_test_config,
+    OPENAI_DEFAULT_MODEL,
+)
 from app.tests.utils.llm import (
     create_decision_call_with_response,
     create_llm_job,
@@ -133,7 +137,7 @@ def test_llm_call_with_kaapi_config(
                         provider="openai",
                         type="text",
                         params={
-                            "model": "gpt-4o",
+                            "model": OPENAI_DEFAULT_MODEL,
                             "instructions": "You are a physics expert",
                             "temperature": 0.5,
                         },
@@ -251,7 +255,7 @@ def test_llm_call_success_with_guardrails(
                         provider="openai-native",
                         type="text",
                         params={
-                            "model": "gpt-4o",
+                            "model": OPENAI_DEFAULT_MODEL,
                             "temperature": 0.7,
                         },
                     )
@@ -596,7 +600,7 @@ class TestDecisionCall:
             "completion": {
                 "provider": "openai",
                 "type": "text",
-                "params": {"model": "gpt-4o"},
+                "params": {"model": OPENAI_DEFAULT_MODEL},
             }
         }
 

@@ -29,7 +29,7 @@ from app.models.llm.request import (
 )
 from app.services.llm.chain.types import BlockResult
 from app.services.llm.jobs import execute_llm_call
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import get_project
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
@@ -51,7 +51,7 @@ PROXY_COMPLETION = {
 KAAPI_KB_COMPLETION = {
     "type": "text",
     "provider": "openai",
-    "params": {"model": "gpt-4o", "knowledge_base_ids": ["vs_abc123"]},
+    "params": {"model": OPENAI_DEFAULT_MODEL, "knowledge_base_ids": ["vs_abc123"]},
 }
 PROXY_PAYLOAD = {
     "id": "resp_abc",
@@ -527,7 +527,7 @@ class TestReplyLanguage:
                 completion=build_kaapi_completion_config(
                     provider="openai",
                     type="text",
-                    params={"model": "gpt-4o", "instructions": "Be brief."},
+                    params={"model": OPENAI_DEFAULT_MODEL, "instructions": "Be brief."},
                 )
             ),
         )

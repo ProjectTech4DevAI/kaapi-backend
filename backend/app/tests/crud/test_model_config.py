@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlmodel import Session
 
 from app.crud import model_config as model_config_crud
+from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
 
 
 def _patch_model(
@@ -228,16 +229,29 @@ def test_validate_blob_missing_model_raises(monkeypatch: pytest.MonkeyPatch) -> 
     assert "model is required" in exc.value.detail
 
 
-def test_validate_blob_model_not_found_warns_and_continues(
+def test_validate_blob_unknown_openai_model_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unknown or inactive OpenAI model is rejected with the default model suggested."""
+    _patch_validators(monkeypatch, row=None, supported=False)
+    blob = _make_blob("openai", "text", {"model": "gpt-4-turbo"})
+    with pytest.raises(HTTPException) as exc:
+        model_config_crud.validate_blob_model_or_raise(session=None, blob=blob)  # type: ignore[arg-type]
+    assert exc.value.status_code == 400
+    assert "gpt-4-turbo" in exc.value.detail
+    assert OPENAI_DEFAULT_MODEL in exc.value.detail
+
+
+def test_validate_blob_model_not_found_warns_for_other_providers(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Missing model logs a warning and lets the request proceed."""
+    """Non-OpenAI missing model logs a warning and lets the request proceed."""
     _patch_validators(monkeypatch, row=None, supported=False)
-    blob = _make_blob("openai", "text", {"model": "gpt-4-turbo"})
+    blob = _make_blob("anthropic", "text", {"model": "claude-unknown"})
     with caplog.at_level("WARNING"):
         model_config_crud.validate_blob_model_or_raise(session=None, blob=blob)  # type: ignore[arg-type]
-    assert "gpt-4-turbo" in caplog.text
+    assert "claude-unknown" in caplog.text
     assert "not found" in caplog.text
 
 

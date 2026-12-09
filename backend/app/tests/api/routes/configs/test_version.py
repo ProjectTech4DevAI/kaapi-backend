@@ -17,6 +17,7 @@ from app.tests.utils.test_data import (
     create_test_config,
     create_test_project,
     create_test_version,
+    OPENAI_DEFAULT_MODEL,
 )
 
 
@@ -37,7 +38,7 @@ def test_create_version_success(
         "config_blob": {
             "completion": {
                 "params": {
-                    "model": "gpt-4o-mini",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.9,
                     "max_tokens": 3000,
                 },
@@ -63,7 +64,7 @@ def test_create_version_success(
 
     # Verify params were updated
     config_blob = data["data"]["config_blob"]
-    assert config_blob["completion"]["params"]["model"] == "gpt-4o-mini"
+    assert config_blob["completion"]["params"]["model"] == OPENAI_DEFAULT_MODEL
     assert config_blob["completion"]["params"]["temperature"] == 0.9
 
     # Verify type was inherited from existing config
@@ -81,7 +82,7 @@ def test_create_version_nonexistent_config(
         "config_blob": {
             "completion": {
                 "provider": "openai",
-                "params": {"model": "gpt-4o"},
+                "params": {"model": OPENAI_DEFAULT_MODEL},
             }
         },
         "commit_message": "Test",
@@ -112,7 +113,7 @@ def test_create_version_different_project_fails(
         "config_blob": {
             "completion": {
                 "provider": "openai",
-                "params": {"model": "gpt-4o"},
+                "params": {"model": OPENAI_DEFAULT_MODEL},
             }
         },
         "commit_message": "Should fail",
@@ -144,7 +145,7 @@ def test_create_version_auto_increments(
             "config_blob": {
                 "completion": {
                     "provider": "openai",
-                    "params": {"model": "gpt-4o"},
+                    "params": {"model": OPENAI_DEFAULT_MODEL},
                 }
             },
             "commit_message": f"Version 4o",
@@ -343,7 +344,7 @@ def test_get_version_by_number(
             completion=NativeCompletionConfig(
                 provider="openai-native",
                 type="text",
-                params={"model": "gpt-4o-mini", "temperature": 0.5},
+                params={"model": OPENAI_DEFAULT_MODEL, "temperature": 0.5},
             )
         ),
         commit_message="Updated config",
@@ -538,7 +539,7 @@ def test_create_version_cannot_change_type_from_text_to_stt(
         completion=build_kaapi_completion_config(
             provider="openai",
             type="text",
-            params={"model": "gpt-4o", "temperature": 0.7},
+            params={"model": OPENAI_DEFAULT_MODEL, "temperature": 0.7},
         )
     )
     config = create_test_config(
@@ -590,7 +591,7 @@ def test_create_version_same_type_succeeds(
             provider="openai",
             type="text",
             params={
-                "model": "gpt-4o",
+                "model": OPENAI_DEFAULT_MODEL,
                 "temperature": 0.7,
             },
         )
@@ -609,7 +610,7 @@ def test_create_version_same_type_succeeds(
                 "provider": "openai",
                 "type": "text",
                 "params": {
-                    "model": "gpt-4o-mini",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.9,
                 },
             }
@@ -627,64 +628,6 @@ def test_create_version_same_type_succeeds(
     assert data["success"] is True
     assert data["data"]["version"] == 2
     assert data["data"]["config_blob"]["completion"]["type"] == "text"
-
-
-def test_create_version_partial_update_params_only(
-    db: Session,
-    client: TestClient,
-    user_api_key: TestAuthContext,
-) -> None:
-    """Test partial update - only updating params, inheriting provider and type."""
-    from app.models.llm.request import build_kaapi_completion_config
-
-    # Create initial config
-    config_blob = ConfigBlob(
-        completion=build_kaapi_completion_config(
-            provider="openai",
-            type="text",
-            params={
-                "model": "gpt-4o",
-                "temperature": 0.7,
-            },
-        )
-    )
-    config = create_test_config(
-        db=db,
-        project_id=user_api_key.project_id,
-        name="partial-update-test",
-        config_blob=config_blob,
-    )
-
-    # Only send params update - provider and type will be inherited
-    version_data = {
-        "config_blob": {
-            "completion": {
-                "params": {
-                    "model": "gpt-4o-mini",
-                    "temperature": 0.9,
-                },
-            }
-        },
-        "commit_message": "Only updating model and temperature",
-    }
-
-    response = client.post(
-        f"{settings.API_V1_STR}/configs/{config.id}/versions",
-        headers={"X-API-KEY": user_api_key.key},
-        json=version_data,
-    )
-    assert response.status_code == 201
-    data = response.json()
-    assert data["success"] is True
-    assert data["data"]["version"] == 2
-
-    config_blob_result = data["data"]["config_blob"]
-    # Provider and type should be inherited
-    assert config_blob_result["completion"]["provider"] == "openai"
-    assert config_blob_result["completion"]["type"] == "text"
-    # Params should be updated
-    assert config_blob_result["completion"]["params"]["model"] == "gpt-4o-mini"
-    assert config_blob_result["completion"]["params"]["temperature"] == 0.9
 
 
 def test_create_version_cannot_change_type_from_stt_to_tts(
@@ -759,7 +702,7 @@ def test_create_version_cannot_change_type_from_tts_to_text(
             "completion": {
                 "provider": "openai",
                 "type": "text",
-                "params": {"model": "gpt-4o", "temperature": 0.7},
+                "params": {"model": OPENAI_DEFAULT_MODEL, "temperature": 0.7},
             }
         },
         "commit_message": "Attempting to change type from tts to text",
@@ -887,7 +830,7 @@ def test_create_config_with_kaapi_provider_success(
                 "provider": "openai",
                 "type": "text",
                 "params": {
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.7,
                 },
             }
