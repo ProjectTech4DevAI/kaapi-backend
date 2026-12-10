@@ -244,11 +244,19 @@ def _validate_model_or_raise(
         model_name=model_name,
     )
     if model_row is None and provider == ProviderEnum.OPENAI.value:
+        default_model = DEFAULT_TEXT_MODELS[ProviderEnum.OPENAI.value]
+        inactive_row = get_model_config(
+            session=session,
+            provider=provider,  # type: ignore[arg-type]
+            model_name=model_name,
+            include_inactive=True,
+        )
+        reason = "is deprecated" if inactive_row else "is not supported"
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Model '{model_name}' is not supported for provider='{provider}'. "
-                f"Try the default model '{DEFAULT_TEXT_MODELS[ProviderEnum.OPENAI.value]}'."
+                f"Model '{model_name}' {reason} for provider='{provider}'. "
+                f"Use the default model '{default_model}'."
             ),
         )
     if model_row is None:
@@ -387,11 +395,14 @@ def is_summary_model(session: Session, provider: Provider, model_name: str) -> b
     return "summary" in model.config
 
 
-def list_active_model_pricing(
+def list_model_pricing(
     session: Session,
     pairs: set[tuple[str, str]],
 ) -> dict[tuple[str, str], Mapping[str, Any] | None]:
-    """Fetch pricing for many (provider, model_name) pairs in one query."""
+    """Fetch pricing for many (provider, model_name) pairs in one query.
+
+    Includes inactive rows so usage on a since-deactivated model keeps its cost.
+    """
     if not pairs:
         return {}
     providers = {provider for provider, _ in pairs}
@@ -401,7 +412,6 @@ def list_active_model_pricing(
     ).where(
         ModelConfig.provider.in_(providers),  # type: ignore[attr-defined]
         ModelConfig.model_name.in_(model_names),  # type: ignore[attr-defined]
-        ModelConfig.is_active,
     )
     return {
         (provider, model_name): pricing
@@ -456,7 +466,10 @@ def estimate_model_cost(
     output_tokens: int,
     usage_type: Literal["response", "batch"] = "response",
 ) -> dict[str, Any] | None:
-    model = get_model_config(session=session, provider=provider, model_name=model_name)
+    # Inactive rows still price past usage on a since-deactivated model.
+    model = get_model_config(
+        session=session, provider=provider, model_name=model_name, include_inactive=True
+    )
     if model is None:
         return None
     return compute_cost_from_pricing(
