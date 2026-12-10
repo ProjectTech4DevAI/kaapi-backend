@@ -17,7 +17,7 @@ from app.core.audio_utils import (
     pcm_to_wav,
     strip_wav_header,
 )
-from app.core.cloud.storage import build_gcp_sa_credentials, upload_audio_to_gcs
+from app.core.cloud.storage import build_gcp_sa_credentials
 from app.core.config import settings
 from app.models.llm import (
     ImageContent,
@@ -71,6 +71,7 @@ def _parse_sa_info(value: Any) -> dict | None:
 
 
 class ResolvedGcpCredentials(NamedTuple):
+    api_key: str | None
     sa_info: dict | None
     project_id: str | None
     location: str
@@ -85,10 +86,21 @@ def resolve_gcp_credentials(
 
     Default onboarding stores only ``project_id``: the shared platform SA
     authenticates and Vertex bills the NGO's own project. A row with its own
-    ``sa_key`` (BYO infra) never mixes with the platform SA, project or bucket,
-    else a BYO key could bill Kaapi's project or vice versa.
+    ``sa_key`` or ``api_key`` (BYO) never mixes with the platform SA, project or
+    bucket, else a BYO key could bill Kaapi's project or vice versa.
     """
     credentials = credentials or {}
+    if api_key := credentials.get("api_key"):
+        # Express mode is projectless: the key's own project is billed.
+        return ResolvedGcpCredentials(
+            api_key=api_key,
+            sa_info=None,
+            project_id=None,
+            location=DEFAULT_VERTEX_LOCATION,
+            gcs_bucket=credentials.get("gcs_bucket"),
+            is_byo=True,
+        )
+
     # Presence, not parseability, decides BYO: a broken BYO key must fail
     # loudly rather than silently run on the platform SA.
     is_byo = credentials.get("sa_key") is not None
@@ -116,6 +128,7 @@ def resolve_gcp_credentials(
         gcs_bucket = credentials.get("gcs_bucket") or settings.GCS_AUDIO_BUCKET
 
     return ResolvedGcpCredentials(
+        api_key=None,
         sa_info=sa_info,
         project_id=project_id,
         location=credentials.get("location")
@@ -127,19 +140,17 @@ def resolve_gcp_credentials(
 
 
 class GoogleGCPClient:
-    """Vertex ``genai.Client`` plus the SA + bucket STT needs to stage audio in GCS."""
+    """Vertex ``genai.Client`` plus the SA that duplicate detection's corpus search needs."""
 
     def __init__(
         self,
         genai_client: genai.Client,
         project_id: str | None,
         sa_info: dict | None = None,
-        gcs_bucket: str | None = None,
     ):
         self.genai = genai_client
         self.project_id = project_id
         self.sa_info = sa_info
-        self.gcs_bucket = gcs_bucket
 
 
 class GoogleGCPProvider(BaseProvider):
@@ -156,9 +167,22 @@ class GoogleGCPProvider(BaseProvider):
     @staticmethod
     def create_client(credentials: dict[str, Any]) -> Any:
         resolved = resolve_gcp_credentials(credentials)
-        sa_info, project_id = resolved.sa_info, resolved.project_id
-        location, gcs_bucket = resolved.location, resolved.gcs_bucket
+        http_options = genai_types.HttpOptions(
+            timeout=REQUEST_TIMEOUT_MS,
+            retry_options=genai_types.HttpRetryOptions(attempts=3),
+        )
 
+        if resolved.api_key:
+            # The SDK rejects project/location alongside an express API key.
+            logger.info("[create_client] google-gcp creds | source=api_key")
+            return GoogleGCPClient(
+                genai_client=genai.Client(
+                    vertexai=True, api_key=resolved.api_key, http_options=http_options
+                ),
+                project_id=None,
+            )
+
+        sa_info, project_id = resolved.sa_info, resolved.project_id
         if not sa_info or not project_id:
             logger.warning(
                 f"[create_client] google-gcp credentials missing | "
@@ -166,8 +190,8 @@ class GoogleGCPProvider(BaseProvider):
             )
             raise ValueError(
                 "[KAAPI] Google GCP credentials missing: provide project_id "
-                "(platform service account) or sa_key, on the project credentials "
-                "or in platform settings (code: 400)"
+                "(platform service account), sa_key or api_key, on the project "
+                "credentials or in platform settings (code: 400)"
             )
         try:
             sa_credentials = build_gcp_sa_credentials(sa_info)
@@ -182,24 +206,18 @@ class GoogleGCPProvider(BaseProvider):
         genai_client = genai.Client(
             vertexai=True,
             project=project_id,
-            location=location,
+            location=resolved.location,
             credentials=sa_credentials,
-            http_options=genai_types.HttpOptions(
-                timeout=REQUEST_TIMEOUT_MS,
-                retry_options=genai_types.HttpRetryOptions(attempts=3),
-            ),
+            http_options=http_options,
         )
 
         logger.info(
             f"[create_client] google-gcp creds | "
-            f"source={'byok' if resolved.is_byo else 'platform'}, "
-            f"project_id={project_id}, location={location}"
+            f"source={'sa_key' if resolved.is_byo else 'platform'}, "
+            f"project_id={project_id}, location={resolved.location}"
         )
         return GoogleGCPClient(
-            genai_client=genai_client,
-            project_id=project_id,
-            sa_info=sa_info,
-            gcs_bucket=gcs_bucket,
+            genai_client=genai_client, project_id=project_id, sa_info=sa_info
         )
 
     @staticmethod
@@ -343,41 +361,6 @@ class GoogleGCPProvider(BaseProvider):
             )
             return None, error_message
 
-        # Vertex reads audio from GCS by gs:// URI, which bypasses the inline size cap.
-        if not self.client.sa_info or not self.client.gcs_bucket:
-            error_message = (
-                "[KAAPI] Google GCP STT staging failed: the ``google-gcp`` "
-                "sa_key or gcs_bucket is not configured on this project's "
-                "credentials or in platform settings, so audio cannot be "
-                "uploaded to GCS for transcription."
-            )
-            logger.warning(
-                f"[GoogleGCPProvider._execute_stt] {error_message} | provider={provider}"
-            )
-            return None, error_message
-
-        try:
-            gs_uri = upload_audio_to_gcs(
-                audio_bytes=resolved_input.bytes_,
-                bucket_name=self.client.gcs_bucket,
-                sa_info=self.client.sa_info,
-                project_id=self.client.project_id,
-                content_type=mime_type,
-            )
-        except Exception as e:
-            error_message = (
-                f"[KAAPI] Failed to stage audio for Google GCP STT: GCS upload "
-                f"to bucket '{self.client.gcs_bucket}' failed ({str(e)}). "
-                f"Verify the service account has write access to the bucket "
-                f"and that the bucket exists in project "
-                f"'{self.client.project_id}'."
-            )
-            logger.error(
-                f"[GoogleGCPProvider._execute_stt] {error_message} | provider={provider}",
-                exc_info=True,
-            )
-            return None, error_message
-
         model = params.get("model") or DEFAULT_STT_MODEL
         instructions = params.get("instructions")
         input_language = params.get("input_language") or "auto"
@@ -411,7 +394,10 @@ class GoogleGCPProvider(BaseProvider):
                     role="user",
                     parts=[
                         genai_types.Part.from_text(text=prompt),
-                        genai_types.Part.from_uri(file_uri=gs_uri, mime_type=mime_type),
+                        # Vertex allows 256 MB per inline part, so no GCS staging.
+                        genai_types.Part.from_bytes(
+                            data=resolved_input.bytes_, mime_type=mime_type
+                        ),
                     ],
                 )
             ],

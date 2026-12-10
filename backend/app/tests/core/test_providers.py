@@ -37,9 +37,23 @@ def test_parse_gcp_credentials_accepts_project_id_only():
     assert creds.sa_key is None
 
 
-def test_parse_gcp_credentials_requires_project_id():
-    with pytest.raises(ValueError, match="project_id"):
-        parse_provider_credentials("google-gcp", {"sa_key": _SA_KEY})
+@pytest.mark.parametrize(
+    "payload", [{"sa_key": _SA_KEY}, {"api_key": "k"}], ids=["sa_key", "api_key"]
+)
+def test_parse_gcp_credentials_accepts_byo_key_without_project_id(payload: dict):
+    assert parse_provider_credentials("google-gcp", payload).project_id is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        ({"location": "us-central1"}, "provide project_id, sa_key or api_key"),
+        ({"api_key": "k", "sa_key": _SA_KEY}, "not both"),
+    ],
+)
+def test_parse_gcp_credentials_rejects_bad_auth_mode(payload: dict, error: str):
+    with pytest.raises(ValueError, match=error):
+        parse_provider_credentials("google-gcp", payload)
 
 
 def test_parse_gcp_credentials_accepts_sa_key_object():

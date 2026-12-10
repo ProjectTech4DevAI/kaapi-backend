@@ -43,7 +43,6 @@ PROVIDER_CONFIGS: dict[Provider, ProviderConfig] = {
     ),
     Provider.GOOGLE_GCP: ProviderConfig(
         model=GoogleGcpCredentials,
-        # api_key is no longer accepted but may sit in legacy rows; keep it masked.
         sensitive_fields=["api_key", "sa_key"],
     ),
     Provider.WEBHOOK_SECRET: ProviderConfig(

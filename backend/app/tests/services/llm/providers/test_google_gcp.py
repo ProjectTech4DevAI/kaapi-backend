@@ -33,7 +33,6 @@ GCP_MODULE = "app.services.llm.providers.google_gcp"
 SAMPLE_PCM_BYTES = b"\x00\x01" * 100
 VERTEX_REQUEST = httpx.Request("POST", "https://aiplatform.googleapis.com")
 SA_INFO = {"type": "service_account", "project_id": "sa-proj"}
-GS_URI = "gs://test-bucket/audio/test.wav"
 USAGE = genai_types.GenerateContentResponseUsageMetadata(
     prompt_token_count=10,
     candidates_token_count=5,
@@ -108,7 +107,6 @@ def client() -> GoogleGCPClient:
         genai_client=MagicMock(),
         project_id="p",
         sa_info=SA_INFO,
-        gcs_bucket="test-bucket",
     )
 
 
@@ -125,14 +123,6 @@ def generate(client: GoogleGCPClient) -> MagicMock:
 @pytest.fixture
 def query() -> QueryParams:
     return QueryParams(input="ignored")
-
-
-@pytest.fixture
-def upload_mock(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    # GCS is an external boundary; STT stages audio there before calling Vertex.
-    mock = MagicMock(return_value=GS_URI)
-    monkeypatch.setattr(f"{GCP_MODULE}.upload_audio_to_gcs", mock)
-    return mock
 
 
 def _text_config(**params: Any) -> NativeCompletionConfig:
@@ -214,7 +204,6 @@ class TestCreateClient:
         assert c.genai is mock_client.return_value
         assert c.project_id == "byok-proj"
         assert c.sa_info == SA_INFO
-        assert c.gcs_bucket == "byok-bucket"
 
     def test_project_id_only_uses_platform_sa_and_bills_ngo_project(self):
         sa_creds = object()
@@ -254,16 +243,6 @@ class TestCreateClient:
             GoogleGCPProvider.create_client({"project_id": "ngo", "sa_key": sa_key})
         mock_client.assert_not_called()
 
-    def test_byok_sa_never_gets_platform_bucket(self):
-        with (
-            platform_settings(GCS_AUDIO_BUCKET="platform-bucket"),
-            patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
-            patch(f"{GCP_MODULE}.genai.Client"),
-        ):
-            c = GoogleGCPProvider.create_client({"sa_key": SA_INFO})
-
-        assert c.gcs_bucket is None
-
     def test_location_defaults_to_global(self):
         with (
             platform_settings(),
@@ -288,19 +267,26 @@ class TestCreateClient:
 
         assert mock_client.call_args.kwargs["project"] == "platform-proj"
         assert c.sa_info == SA_INFO
-        assert c.gcs_bucket == "platform-bucket"
 
-    def test_legacy_api_key_is_ignored(self):
+    def test_api_key_uses_projectless_express_mode(self):
         with (
-            platform_settings(GCP_SA_KEY=json.dumps(SA_INFO)),
-            patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
+            platform_settings(
+                GCP_SA_KEY=json.dumps(SA_INFO), GCP_PROJECT_ID="platform-proj"
+            ),
             patch(f"{GCP_MODULE}.genai.Client") as mock_client,
         ):
-            GoogleGCPProvider.create_client({"project_id": "ngo", "api_key": "k"})
+            c = GoogleGCPProvider.create_client(
+                {"api_key": "k", "project_id": "ignored", "location": "us-east1"}
+            )
 
         kwargs = mock_client.call_args.kwargs
-        assert "api_key" not in kwargs
-        assert kwargs["project"] == "ngo"
+        assert kwargs["vertexai"] is True
+        assert kwargs["api_key"] == "k"
+        assert "project" not in kwargs
+        assert "location" not in kwargs
+        assert "credentials" not in kwargs
+        assert c.sa_info is None
+        assert c.project_id is None
 
     def test_malformed_sa_raises(self):
         with (
@@ -375,7 +361,7 @@ class TestSTT:
     def audio_ref(self) -> AudioRef:
         return AudioRef(bytes_=b"RIFFfake", mime_type="audio/wav")
 
-    def test_happy_path(self, provider, generate, query, audio_ref, upload_mock):
+    def test_happy_path(self, provider, generate, query, audio_ref):
         generate.return_value = make_response(text="  hi there \n")
 
         resp, err = provider.execute(_stt_config(), query, audio_ref)
@@ -386,20 +372,15 @@ class TestSTT:
         assert resp.response.provider_response_id == "resp_123"
         assert resp.usage.total_tokens == 17
 
-        upload_kwargs = upload_mock.call_args.kwargs
-        assert upload_kwargs["audio_bytes"] == b"RIFFfake"
-        assert upload_kwargs["bucket_name"] == "test-bucket"
-        assert upload_kwargs["content_type"] == "audio/wav"
-
         kwargs = generate.call_args.kwargs
         assert kwargs["model"] == "gemini-2.5-flash"
         prompt_part, audio_part = kwargs["contents"][0].parts
         assert "Detect the spoken language automatically" in prompt_part.text
-        assert audio_part.file_data.file_uri == GS_URI
-        assert audio_part.file_data.mime_type == "audio/wav"
+        assert audio_part.inline_data.data == b"RIFFfake"
+        assert audio_part.inline_data.mime_type == "audio/wav"
 
     def test_defaults_thinking_low_and_max_tokens_2048(
-        self, provider, generate, query, audio_ref, upload_mock
+        self, provider, generate, query, audio_ref
     ):
         generate.return_value = make_response()
         provider.execute(_stt_config(temperature=0.3), query, audio_ref)
@@ -409,7 +390,7 @@ class TestSTT:
         assert config.temperature is None
 
     def test_explicit_thinking_level_and_max_tokens_override_defaults(
-        self, provider, generate, query, audio_ref, upload_mock
+        self, provider, generate, query, audio_ref
     ):
         generate.return_value = make_response()
         provider.execute(
@@ -420,7 +401,7 @@ class TestSTT:
         assert config.max_output_tokens == 512
 
     def test_input_language_and_instructions_shape_prompt(
-        self, provider, generate, query, audio_ref, upload_mock
+        self, provider, generate, query, audio_ref
     ):
         generate.return_value = make_response()
         config = _stt_config(
@@ -447,37 +428,14 @@ class TestSTT:
         assert resp is None
         assert "unsupported audio mime" in err
 
-    @pytest.mark.parametrize(
-        ("sa_info", "gcs_bucket"), [(None, "test-bucket"), (SA_INFO, None)]
-    )
-    def test_missing_sa_or_bucket_returns_staging_error(
-        self, query, audio_ref, upload_mock, sa_info, gcs_bucket
-    ):
+    def test_runs_without_service_account_or_bucket(self, generate, query, audio_ref):
+        generate.return_value = make_response()
         provider = GoogleGCPProvider(
-            client=GoogleGCPClient(
-                genai_client=MagicMock(),
-                project_id="p",
-                sa_info=sa_info,
-                gcs_bucket=gcs_bucket,
-            )
+            client=GoogleGCPClient(genai_client=MagicMock(), project_id=None)
         )
+        provider.client.genai.models.generate_content = generate
         resp, err = provider.execute(_stt_config(), query, audio_ref)
-        assert resp is None
-        assert "Google GCP STT staging failed" in err
-        upload_mock.assert_not_called()
-
-    def test_gcs_upload_failure_returns_clean_error(
-        self, provider, generate, query, audio_ref, monkeypatch
-    ):
-        monkeypatch.setattr(
-            f"{GCP_MODULE}.upload_audio_to_gcs",
-            MagicMock(side_effect=RuntimeError("bucket denied")),
-        )
-        resp, err = provider.execute(_stt_config(), query, audio_ref)
-        assert resp is None
-        assert "Failed to stage audio for Google GCP STT" in err
-        assert "bucket denied" in err
-        generate.assert_not_called()
+        assert err is None
 
     @pytest.mark.parametrize(
         ("response", "reason"),
@@ -490,7 +448,7 @@ class TestSTT:
         ],
     )
     def test_empty_or_blocked_output_returns_error(
-        self, provider, generate, query, audio_ref, upload_mock, response, reason
+        self, provider, generate, query, audio_ref, response, reason
     ):
         generate.return_value = response
         resp, err = provider.execute(_stt_config(), query, audio_ref)
@@ -499,7 +457,7 @@ class TestSTT:
         assert reason in err
 
     def test_raw_response_included_only_when_requested(
-        self, provider, generate, query, audio_ref, upload_mock
+        self, provider, generate, query, audio_ref
     ):
         generate.return_value = make_response()
         resp, _ = provider.execute(
@@ -894,7 +852,7 @@ class TestExecuteErrors:
         assert err.startswith(expected_prefix)
         assert str(exc) in err
 
-    def test_stt_api_error_is_mapped(self, provider, generate, query, upload_mock):
+    def test_stt_api_error_is_mapped(self, provider, generate, query):
         generate.side_effect = genai_errors.ClientError(
             403, {"error": {"code": 403, "message": "permission denied"}}
         )

@@ -143,7 +143,6 @@ class TestGetLLMProvider:
         assert kwargs["project"] == "platform-project"
         assert provider.client.genai is mock_genai_client.return_value
         assert provider.client.project_id == "platform-project"
-        assert provider.client.gcs_bucket == "platform-bucket"
         assert provider.client.sa_info == {"type": "service_account"}
 
     def test_get_llm_provider_google_gcp_raises_when_platform_credentials_missing(

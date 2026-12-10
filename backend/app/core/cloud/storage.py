@@ -1,8 +1,6 @@
 import os
-import mimetypes
-import filetype
 from sqlmodel import Session
-from uuid import UUID, uuid4
+from uuid import UUID
 import logging
 import functools as ft
 from pathlib import Path
@@ -16,7 +14,6 @@ from fastapi import UploadFile
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
-from google.cloud import storage as gcs
 from google.oauth2 import service_account
 
 from app.core.config import settings
@@ -548,99 +545,3 @@ def build_gcp_sa_credentials(sa_key: dict[str, Any]) -> service_account.Credenti
     return service_account.Credentials.from_service_account_info(
         sa_key, scopes=list(GCS_SCOPES)
     )
-
-
-MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
-
-_MIME_TO_EXT = {
-    "audio/wav": ".wav",
-    "audio/mpeg": ".mp3",
-    "audio/mp3": ".mp3",
-    "audio/ogg": ".ogg",
-    "audio/flac": ".flac",
-    "audio/webm": ".webm",
-    "audio/aac": ".aac",
-    "audio/aiff": ".aiff",
-}
-
-
-def upload_audio_to_gcs(
-    *,
-    bucket_name: str,
-    sa_info: dict,
-    audio_bytes: bytes | None = None,
-    local_path: str | None = None,
-    content_type: str | None = None,
-    project_id: str | None = None,
-    key_prefix: str = "audio",
-) -> str:
-    """Upload audio to GCS and return its ``gs://bucket/key`` URI.
-
-    Pass exactly one of ``audio_bytes`` or ``local_path``.
-
-    BYOK: caller supplies ``sa_info`` and ``bucket_name``. The returned URI
-    plugs directly into Vertex ``fileData.fileUri``.
-    """
-    if (audio_bytes is None) == (local_path is None):
-        raise ValueError("Pass exactly one of audio_bytes or local_path")
-
-    if local_path is not None:
-        if not os.path.isfile(local_path):
-            raise FileNotFoundError(f"Audio file not found: {local_path}")
-        size = os.path.getsize(local_path)
-        ext = Path(local_path).suffix or ""
-        mime = content_type or mimetypes.guess_type(local_path)[0] or "audio/wav"
-    else:
-        if not audio_bytes:
-            raise ValueError("audio_bytes is empty")
-        size = len(audio_bytes)
-        mime = content_type or "audio/wav"
-        ext = _MIME_TO_EXT.get(mime, "")
-
-    if mime not in _MIME_TO_EXT:
-        raise ValueError(
-            f"Unsupported content_type '{mime}'. Allowed: "
-            f"{', '.join(sorted(_MIME_TO_EXT))}"
-        )
-
-    # Sniff the actual bytes — content_type is caller-supplied and spoofable.
-    sniff_source = audio_bytes if audio_bytes is not None else local_path
-    detected = filetype.guess(sniff_source)
-    if detected is None or not detected.mime.startswith("audio/"):
-        raise ValueError(
-            f"Uploaded content is not a recognised audio file "
-            f"(detected={detected.mime if detected else 'unknown'})"
-        )
-
-    if size > MAX_AUDIO_UPLOAD_BYTES:
-        raise ValueError(
-            f"Audio exceeds {MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} MB limit "
-            f"(got {size / (1024 * 1024):.1f} MB)"
-        )
-
-    key = f"{key_prefix}/{uuid4().hex}{ext}"
-
-    try:
-        creds = build_gcp_sa_credentials(sa_info)
-        client = gcs.Client(
-            project=project_id or sa_info.get("project_id"), credentials=creds
-        )
-        blob = client.bucket(bucket_name).blob(key)
-        if local_path is not None:
-            blob.upload_from_filename(local_path, content_type=mime)
-        else:
-            blob.upload_from_string(audio_bytes, content_type=mime)
-    except Exception as e:
-        logger.error(
-            f"[upload_audio_to_gcs] Upload failed | "
-            f"bucket={bucket_name}, key={key}, error={e}",
-            exc_info=True,
-        )
-        raise CloudStorageError(f"GCS upload failed: {e}") from e
-
-    uri = f"gs://{bucket_name}/{key}"
-    logger.info(
-        f"[upload_audio_to_gcs] Uploaded | "
-        f"uri={uri}, mime={mime}, size_kb={size / 1024:.1f}"
-    )
-    return uri
