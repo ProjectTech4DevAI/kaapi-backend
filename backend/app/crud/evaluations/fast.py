@@ -110,7 +110,11 @@ from app.crud.evaluations.response_parsing import (
     extract_file_search_chunks,
     field_value,
 )
-from app.crud.evaluations.retry import RETRY_WAVE_DELAYS_SECONDS, retry_openai_call
+from app.crud.evaluations.retry import (
+    RETRY_WAVE_DELAYS_SECONDS,
+    is_permanent_provider_error,
+    retry_openai_call,
+)
 from app.crud.evaluations.score import (
     JUDGE_FAILED_REASON,
     EvaluationScore,
@@ -307,7 +311,11 @@ def _llm_call_for_item(
             f"[_llm_call_for_item] Item failed | item_id={item_id} | "
             f"error={result.error}"
         )
-        return failed_result(f"ERROR: {result.error}", retryable=result.retryable)
+        return failed_result(
+            f"ERROR: {result.error}",
+            retryable=result.retryable
+            and not is_permanent_provider_error(result.error),
+        )
 
     guardrail, input_to_llm, output_from_llm = _guardrail_fields(result)
     if result.guardrail_outcome is not None:
