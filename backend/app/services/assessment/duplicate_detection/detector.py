@@ -91,10 +91,25 @@ class _LenientOutput(BaseModel):
     matches: list[LenientMatch]
 
 
+def _unreachable(service: str, exc: Exception) -> str:
+    """Client message for a call that got no response; the network detail stays in the logs."""
+    return (
+        f"[KAAPI] Kaapi could not reach {service} (code: {type(exc).__name__}). "
+        f"Retry; if it persists, contact Kaapi with this job's id."
+    )
+
+
 class DuplicateDetector(GoogleGCPProvider):
     """Runs the strict and lenient checks: search the corpus -> ask the model to judge -> validate and map the answer."""
 
     def __init__(self, client: GoogleGCPClient):
+        # Corpus search authenticates with the service account; an API key alone cannot call it.
+        if not client.sa_info:
+            raise ValueError(
+                "Duplicate detection needs a service account key (sa_key) in the "
+                "project's Google GCP credentials."
+            )
+
         super().__init__(client)
         self._http = AuthorizedSession(build_gcp_sa_credentials(client.sa_info))
 
@@ -119,7 +134,7 @@ class DuplicateDetector(GoogleGCPProvider):
         return config
 
     def search(
-        self, corpora: list[str], query: str, top_k: int
+        self, corpora: list[str], query: str, top_k: int, assessment_id: UUID
     ) -> tuple[list[str], str | None]:
         """
         Vertex AI RAG Engine search (retrieveContexts): finds the candidates for one check.
@@ -147,15 +162,31 @@ class DuplicateDetector(GoogleGCPProvider):
             )
             response.raise_for_status()
 
-        except (requests.RequestException, google_auth_errors.GoogleAuthError) as exc:
-            response = getattr(exc, "response", None)
-            status = getattr(response, "status_code", None)
-            error = (
-                f"[VERTEX] Corpus search failed (code: {status or type(exc).__name__}): "
-                f"{self._vertex_message(response) if status else exc}"
+        except requests.HTTPError as exc:
+            return [], (
+                f"[VERTEX] Corpus search failed (code: {exc.response.status_code}): "
+                f"{self._vertex_message(exc.response)}"
             )
 
-            return [], error
+        # No response from Google (timeout, DNS, connection), including the token refresh before the call.
+        except (requests.RequestException, google_auth_errors.TransportError) as exc:
+            logger.warning(
+                f"[DuplicateDetector.search] Vertex unreachable | "
+                f"assessment_id: {assessment_id}",
+                exc_info=True,
+            )
+            return [], _unreachable("Vertex corpus search", exc)
+
+        except google_auth_errors.GoogleAuthError as exc:
+            logger.warning(
+                f"[DuplicateDetector.search] Service account auth failed | "
+                f"assessment_id: {assessment_id}",
+                exc_info=True,
+            )
+            return (
+                [],
+                f"[VERTEX] Corpus search failed (code: {type(exc).__name__}): {exc}",
+            )
 
         # A long entry comes back as several chunks; joining them lets a citation be the whole entry.
         by_source: dict[str, list[str]] = {}
@@ -173,8 +204,9 @@ class DuplicateDetector(GoogleGCPProvider):
         try:
             error = response.json()["error"]
             return f"{error['status']}: {error['message']}"
+        # Not Vertex's JSON error (e.g. Google's HTML 404 page for an unknown host): the HTTP reason says enough.
         except (ValueError, KeyError, TypeError):
-            return response.text
+            return response.reason
 
     def _ask(
         self,
@@ -192,7 +224,10 @@ class DuplicateDetector(GoogleGCPProvider):
         ):
             # RAG SEARCH
             candidates, error = self.search(
-                params["knowledge_base_ids"], query, params["max_num_results"]
+                params["knowledge_base_ids"],
+                query,
+                params["max_num_results"],
+                assessment_id,
             )
 
             span.set_attribute("duplicate_detection.candidates", len(candidates))
@@ -277,7 +312,21 @@ class DuplicateDetector(GoogleGCPProvider):
                 f"[GOOGLE_GCP] Gemini call failed (code: {exc.code}): {google_error}"
             )
 
-        except (httpx.TransportError, google_auth_errors.GoogleAuthError) as exc:
+        # No response from Google (timeout, DNS, connection), including the token refresh before the call.
+        except (httpx.TransportError, google_auth_errors.TransportError) as exc:
+            logger.warning(
+                f"[DuplicateDetector._call_model] Gemini unreachable | "
+                f"assessment_id: {assessment_id}",
+                exc_info=True,
+            )
+            error = _unreachable("Gemini", exc)
+
+        except google_auth_errors.GoogleAuthError as exc:
+            logger.warning(
+                f"[DuplicateDetector._call_model] Service account auth failed | "
+                f"assessment_id: {assessment_id}",
+                exc_info=True,
+            )
             error = (
                 f"[GOOGLE_GCP] Gemini call failed (code: {type(exc).__name__}): {exc}"
             )

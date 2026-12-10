@@ -258,6 +258,8 @@ Known gap: if the whole worker container stops, no failure handler runs and the 
 | :---- | :---- |
 | `[VERTEX] Corpus search failed` | The search failed; the rest is Vertex's own status and message, unchanged (e.g. `429` `RESOURCE_EXHAUSTED`, `404` `NOT_FOUND`) |
 | `[GOOGLE_GCP] Gemini call failed` | The Gemini call failed; the rest is Google's own status and message, unchanged |
+| `[GOOGLE_GCP] Google GCP credentials are missing or invalid` | The project has no usable service account key (`sa_key`); fix the project's Google GCP credentials |
+| `[KAAPI] Kaapi could not reach ...` | No response from Vertex or Gemini (timeout, DNS, connection); the network detail is in the logs |
 | `[KAAPI] The model's answer for the ... check did not match the expected shape` | Invalid answer, or a citation label that was not given |
 | `[KAAPI] Duplicate detection failed because of an internal error` | A bug on Kaapi's side; the client sees only this fixed text, the details are in the logs and Sentry |
 | `[KAAPI] Duplicate detection was interrupted before it finished` | The worker stopped before the job finished |

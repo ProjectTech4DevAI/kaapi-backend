@@ -10,6 +10,7 @@ import redis
 import sentry_sdk
 from asgi_correlation_id import correlation_id
 from fastapi import HTTPException
+from google.auth import exceptions as google_auth_errors
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.instrumentation.utils import suppress_instrumentation
@@ -478,16 +479,29 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
             # Ends the read transaction so the connection is free during the provider calls.
             session.commit()
 
-            detector = _detector_for(
-                org_id=organization_id, project_id=project_id, credentials=credentials
-            )
+            # A missing or malformed key is the project's setup, so the client is told what to fix.
+            try:
+                detector = _detector_for(
+                    org_id=organization_id,
+                    project_id=project_id,
+                    credentials=credentials,
+                )
+            except (ValueError, google_auth_errors.GoogleAuthError) as exc:
+                error = (
+                    f"[GOOGLE_GCP] Google GCP credentials are missing or invalid "
+                    f"(code: {type(exc).__name__}): {exc}"
+                )
+                result = DuplicateDetectionResult(
+                    errors=DetectionErrors(strict=error, lenient=error)
+                )
+            else:
+                result = detector.detect(
+                    assessment_id=assessment_id,
+                    query=request["query"],
+                    strict=blobs[DetectionLevel.STRICT],
+                    lenient=blobs[DetectionLevel.LENIENT],
+                )
 
-            result = detector.detect(
-                assessment_id=assessment_id,
-                query=request["query"],
-                strict=blobs[DetectionLevel.STRICT],
-                lenient=blobs[DetectionLevel.LENIENT],
-            )
             _report_detection_errors(assessment=assessment, errors=result.errors)
 
         # Any failure still becomes a stored FAILED result and a webhook, so the caller is never left waiting.
