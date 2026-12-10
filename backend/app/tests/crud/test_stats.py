@@ -141,7 +141,8 @@ class TestFailingEndpoints:
 
         rows = _rows(db, WEBHOOK_FAILING_ENDPOINTS)
 
-        assert [r["endpoint"] for r in rows] == [listed]
+        assert len(rows) == 1
+        assert rows[0]["endpoint"].startswith("listed.example.com/")
         assert rows[0]["failures_24h"] == 6
         assert rows[0]["last_status_code"] == 503
         assert rows[0]["failing_since"] is not None
@@ -160,8 +161,58 @@ class TestFailingEndpoints:
 
         [row] = _rows(db, WEBHOOK_FAILING_ENDPOINTS)
 
-        assert row["endpoint"] == base
+        assert row["endpoint"].startswith("hooks.example.com/")
+        assert "token=secret" not in row["endpoint"]
         assert row["failures_24h"] == 6  # grouped despite the token in the raw url
+
+    def test_endpoint_never_exposes_credentials_or_path_tokens(
+        self, db: Session
+    ) -> None:
+        """Regression test: a webhook URL's userinfo or path-embedded token (the norm
+        for real providers like Discord/Slack) must never reach the Discord digest."""
+        _isolate_webhook_log(db)
+        path_token = f"hook/{random_lower_string()}"
+        url = f"https://user:supersecret@hooks.example.com/{path_token}"
+        for _ in range(6):
+            create_webhook_log(
+                db,
+                status=WebhookDeliveryStatusEnum.FAILED,
+                url=url,
+                attempt_count=4,
+                status_code=500,
+            )
+
+        [row] = _rows(db, WEBHOOK_FAILING_ENDPOINTS)
+
+        assert row["endpoint"].startswith("hooks.example.com/")
+        assert "supersecret" not in row["endpoint"]
+        assert path_token not in row["endpoint"]
+
+    def test_endpoints_differing_only_by_credentials_group_together(
+        self, db: Session
+    ) -> None:
+        _isolate_webhook_log(db)
+        path = f"hook/{random_lower_string()}"
+        for _ in range(3):
+            create_webhook_log(
+                db,
+                status=WebhookDeliveryStatusEnum.FAILED,
+                url=f"https://user:pass1@hooks.example.com/{path}",
+                attempt_count=4,
+                status_code=500,
+            )
+        for _ in range(3):
+            create_webhook_log(
+                db,
+                status=WebhookDeliveryStatusEnum.FAILED,
+                url=f"https://hooks.example.com/{path}",
+                attempt_count=4,
+                status_code=500,
+            )
+
+        [row] = _rows(db, WEBHOOK_FAILING_ENDPOINTS)
+
+        assert row["failures_24h"] == 6
 
     def test_delivered_rows_never_listed(self, db: Session) -> None:
         _isolate_webhook_log(db)
@@ -192,7 +243,7 @@ class TestRetryRateByEndpoint:
 
         [row] = _rows(db, WEBHOOK_RETRY_RATE_BY_ENDPOINT)
 
-        assert row["endpoint"] == url
+        assert row["endpoint"].startswith("hooks.example.com/")
         assert row["sent_24h"] == 10  # the 4 REJECTED rows are not counted
         assert row["retry_rate"] == 1.0
 

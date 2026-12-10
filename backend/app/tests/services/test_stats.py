@@ -25,10 +25,66 @@ def test_format_sections_groups_by_leading_columns_with_bold_heading():
     fields = format_sections(_sample_stats())
     llm_field = next(f for f in fields if f["name"] == "LLM Calls")
     value = llm_field["value"]
-    assert value.startswith("**Acme**\n```\n")  # bold heading outside the code block
-    assert "project  Last 24hrs  Last 7 days" in value
+    assert "**Acme**\n```ansi\n" in value  # bold heading outside the code block
+    assert "project  Last 24hrs  Last 7 days  vs avg" in value
     assert "Alpha             3           15" in value
-    assert value.count("```") == 2  # rows wrapped in one code block
+    assert value.count("```") == 4  # top summary block + the per-org block
+
+
+def test_format_sections_colors_vs_avg_green_up_red_down():
+    stats = {
+        "LLM Calls": [
+            # 7d avg = 10/day; 24h=20 is above avg (green), 24h=2 is below (red)
+            {"organization": "Acme", "project": "Up", "calls_24h": 20, "calls_7d": 70},
+            {"organization": "Acme", "project": "Down", "calls_24h": 2, "calls_7d": 70},
+        ],
+    }
+    value = format_sections(stats)[0]["value"]
+
+    assert "\x1b[1;32m" in value  # green used somewhere
+    assert "\x1b[1;31m" in value  # red used somewhere
+    up_line = next(line for line in value.splitlines() if "Up" in line)
+    down_line = next(line for line in value.splitlines() if "Down" in line)
+    assert up_line.index("\x1b[1;32m") < up_line.index("▲")
+    assert down_line.index("\x1b[1;31m") < down_line.index("▼")
+    assert value.count("```ansi") == 2  # top summary + the one org block
+
+
+def test_format_sections_top_summary_precedes_breakdown():
+    value = format_sections(_sample_stats())[0]["value"]
+    summary, _, rest = value.partition("\n\n")
+    assert summary == (
+        "```ansi\nLast 24hrs  Last 7 days  vs avg\n"
+        "-------------------------------\n"
+        "         3           15  \x1b[1;32m ▲ 40%\x1b[0m\n```"
+    )
+    assert rest.startswith("**Acme**")
+
+
+def test_format_sections_flags_projects_well_below_their_daily_average():
+    stats = {
+        "LLM Calls": [
+            # 7d avg = 100/day, 24h = 100 -> on pace, no flag
+            {
+                "organization": "Acme",
+                "project": "Steady",
+                "calls_24h": 100,
+                "calls_7d": 700,
+            },
+            # 7d avg = 61/day, 24h = 2 -> well below avg, flagged
+            {
+                "organization": "Acme",
+                "project": "Dropped",
+                "calls_24h": 2,
+                "calls_7d": 428,
+            },
+            # avg is below the low-volume floor, must not be flagged for noise
+            {"organization": "Acme", "project": "Quiet", "calls_24h": 0, "calls_7d": 7},
+        ],
+    }
+    fields = format_sections(stats)
+    needs_a_look = next(f for f in fields if f["name"] == "Needs a look")
+    assert needs_a_look["value"] == "🔴 Dropped: 2 calls, avg is 61/day"
 
 
 def test_format_sections_groups_empty_sections_into_one_field():
@@ -118,7 +174,7 @@ def test_post_to_discord_sets_title_description_and_border_color():
 
     assert len(posted) == 1
     embed = posted[0]
-    assert embed["title"] == "Date: 10/8/2026"
+    assert embed["title"] == "Date: 10 August 2026"
     assert embed["description"] == "Daily platform feature stats"
     assert embed["color"] == stats_mod.DISCORD_EMBED_BORDER_COLOR
     assert embed["fields"] == [{"name": "LLM Calls", "value": "```\nx\n```"}]
@@ -138,7 +194,7 @@ def test_post_to_discord_default_date_uses_ist():
 
     expected = datetime.now(stats_mod.STATS_TIMEZONE).date()
     assert posted[0]["title"] == (
-        f"Date: {expected.day}/{expected.month}/{expected.year}"
+        f"Date: {expected.day} {expected.strftime('%B')} {expected.year}"
     )
 
 

@@ -119,42 +119,70 @@ WEBHOOK_FAILURES = """
 """
 
 
-WEBHOOK_FAILING_ENDPOINTS = """
+# Never expose a callback URL verbatim: credentials in userinfo (user:pass@) or a token
+# embedded in the path (the norm for real webhook providers, e.g. Discord/Slack hook
+# URLs) must not reach the Discord stats channel. validate_callback_url (app/utils.py)
+# checks scheme/hostname/IP only, so a URL with either would otherwise pass straight
+# through split_part. url_no_secrets strips scheme, userinfo, query, and fragment,
+# leaving only host+path to hash — two URLs differing only in credentials still group
+# as the same endpoint, since the hash never sees the credentials at all.
+_WEBHOOK_LOG_WITH_SAFE_ENDPOINT = r"""
     SELECT
-        split_part(split_part(url, '?', 1), '#', 1) AS endpoint,
+        *,
+        regexp_replace(
+            split_part(split_part(url, '?', 1), '#', 1),
+            '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/]*@)?', ''
+        ) AS url_no_secrets
+    FROM webhook_log
+    WHERE inserted_at >= now() - INTERVAL '24 hours'
+"""
+_ENDPOINT_COL = (
+    "split_part(url_no_secrets, '/', 1) || '/' || substr(md5(url_no_secrets), 1, 8)"
+)
+
+WEBHOOK_FAILING_ENDPOINTS = f"""
+    WITH log AS ({_WEBHOOK_LOG_WITH_SAFE_ENDPOINT})
+    SELECT
+        {_ENDPOINT_COL} AS endpoint,
         COUNT(*) FILTER (WHERE status = 'FAILED') AS failures_24h,
         (array_agg(status_code ORDER BY inserted_at DESC)
             FILTER (WHERE status = 'FAILED'))[1] AS last_status_code,
         to_char(
             MIN(inserted_at) FILTER (WHERE status = 'FAILED'), 'YYYY-MM-DD HH24:MI'
         ) AS failing_since
-    FROM webhook_log
-    WHERE inserted_at >= now() - INTERVAL '24 hours'
+    FROM log
     GROUP BY endpoint
     HAVING COUNT(*) FILTER (WHERE status = 'FAILED') > 5
     ORDER BY failures_24h DESC
 """
 
-WEBHOOK_RETRY_RATE_BY_ENDPOINT = """
+WEBHOOK_RETRY_RATE_BY_ENDPOINT = f"""
+    WITH log AS ({_WEBHOOK_LOG_WITH_SAFE_ENDPOINT})
     SELECT
-        split_part(split_part(url, '?', 1), '#', 1) AS endpoint,
+        {_ENDPOINT_COL} AS endpoint,
         COUNT(*) AS sent_24h,
         ROUND(SUM(attempt_count - 1)::NUMERIC / NULLIF(COUNT(*), 0), 1)::FLOAT AS retry_rate
-    FROM webhook_log
-    WHERE inserted_at >= now() - INTERVAL '24 hours'
-      AND status <> 'REJECTED'
+    FROM log
+    WHERE status <> 'REJECTED'
     GROUP BY endpoint
     HAVING COUNT(*) >= 10
     ORDER BY retry_rate DESC
     LIMIT 10
 """
 
-# Posted as a separate Discord message from the rest of the daily digest.
+# Single source of truth for the four webhook section titles: used both as the dict
+# keys below and as the set the cron route checks to split them into their own Discord
+# message. A title changed in only one place would silently misroute that section.
+WEBHOOK_SUMMARY_TITLE = "Webhook Summary"
+WEBHOOK_FAILURES_TITLE = "Webhook Failures"
+WEBHOOK_FAILING_ENDPOINTS_TITLE = "Failing Endpoints"
+WEBHOOK_RETRY_RATE_TITLE = "Webhook Retry Rate by Endpoint"
+
 WEBHOOK_SECTION_TITLES = {
-    "Webhook Summary",
-    "Webhook Failures",
-    "Failing Endpoints",
-    "Webhook Retry Rate by Endpoint",
+    WEBHOOK_SUMMARY_TITLE,
+    WEBHOOK_FAILURES_TITLE,
+    WEBHOOK_FAILING_ENDPOINTS_TITLE,
+    WEBHOOK_RETRY_RATE_TITLE,
 }
 
 _SIMPLE_COUNT = """
@@ -198,12 +226,10 @@ def get_daily_stats(*, session: Session) -> dict[str, list[StatRow]]:
         "LLM Tokens": _rows(session, LLM_TOKENS),
         "LLM Modality": _rows(session, LLM_MODALITY),
         "Jobs by Type": _rows(session, JOBS),
-        "Webhook Summary": _rows(session, WEBHOOK_SUMMARY),
-        "Webhook Failures": _rows(session, WEBHOOK_FAILURES),
-        "Failing Endpoints": _rows(session, WEBHOOK_FAILING_ENDPOINTS),
-        "Webhook Retry Rate by Endpoint": _rows(
-            session, WEBHOOK_RETRY_RATE_BY_ENDPOINT
-        ),
+        WEBHOOK_SUMMARY_TITLE: _rows(session, WEBHOOK_SUMMARY),
+        WEBHOOK_FAILURES_TITLE: _rows(session, WEBHOOK_FAILURES),
+        WEBHOOK_FAILING_ENDPOINTS_TITLE: _rows(session, WEBHOOK_FAILING_ENDPOINTS),
+        WEBHOOK_RETRY_RATE_TITLE: _rows(session, WEBHOOK_RETRY_RATE_BY_ENDPOINT),
     }
     for label, table in SIMPLE_COUNT_TABLES.items():
         stats[label] = _rows(session, _simple_count_sql(table))

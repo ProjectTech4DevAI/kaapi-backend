@@ -163,7 +163,11 @@ def daily_stats_cron_job(session: SessionDep) -> dict[str, list[StatRow]]:
         }
         post_to_discord(format_sections(other_stats))
         if webhook_stats:
-            post_to_discord(format_sections(webhook_stats))
+            post_to_discord(
+                format_sections(webhook_stats),
+                description="Webhook delivery stats",
+                footer="sent = status != REJECTED · window = last 24h",
+            )
         return stats
     except Exception as e:
         logger.error(
