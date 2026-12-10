@@ -272,10 +272,6 @@ class Settings(BaseSettings):
     DEDUP_REDIS_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0)
     # Keep-alive callback connections per host, per worker process; below the worker concurrency, extra greenlets reconnect.
     DEDUP_CALLBACK_POOL_SIZE: int = Field(default=50, gt=0)
-    # Load testing only: fakes the Vertex search and Gemini call; one check waits latency ± jitter.
-    DEDUP_MOCK_PROVIDER_CALLS: bool = False
-    DEDUP_MOCK_LATENCY_SECONDS: float = 4.5
-    DEDUP_MOCK_JITTER_RATIO: float = 0.2
     # How long, per API worker process, the DUPLICATE_DETECTION flag is reused without a DB lookup.
     DEDUP_FLAG_CACHE_SECONDS: int = 300
 
