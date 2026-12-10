@@ -39,10 +39,8 @@ dependencies = [
     "openai_responses",
     "langfuse==4.7.1",
     "asgi-correlation-id>=4.3.4",
-    "py-zerox>=0.0.7,<1.0.0",
     "pandas>=2.3.2",
     "numpy>=1.24.0",
-    "scikit-learn>=1.7.1",
     "celery>=5.3.0,<6.0.0",
     "redis>=5.0.0,<6.0.0",
     "flower>=2.0.1",
@@ -56,7 +54,6 @@ dependencies = [
     "google-auth>=2.49.1",
     "gevent>=25.9.1",
     "openpyxl>=3.1.5",
-    "litellm>=1.83.10,<1.90",
     "anthropic>=0.104.1",
     "google-cloud-storage>=3.10.1",
     "filetype>=1.2.0",
@@ -89,9 +86,6 @@ dev-dependencies = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[project.scripts]
-ai-cli = "app.cli.main:cli"
 
 # Keeps coverage.xml paths as "app/..." (relative to backend/) so Codecov
 # can map them to repo files for the per-file view.

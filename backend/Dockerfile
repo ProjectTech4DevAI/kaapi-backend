@@ -9,10 +9,9 @@ ENV PYTHONUNBUFFERED=1
 # Set working directory
 WORKDIR /app/
 
-# Install system dependencies (added poppler-utils)
+# Install system dependencies
 RUN apt-get update && apt-get install -y \
     curl \
-    poppler-utils \
     ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
