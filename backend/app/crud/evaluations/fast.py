@@ -166,28 +166,41 @@ def _rerun_failed_rows(
     items: list[dict[str, Any]],
     results: list[dict[str, Any]],
     worker: Callable[[Any], dict[str, Any]],
+    chunk_started: float,
 ) -> list[dict[str, Any]]:
     """Re-run retryable failed rows after each wave delay, until none are left.
 
     Waits are shared by the whole chunk, so a provider outage of a few minutes is
     waited out without per-row sleeps. Rows failing every wave keep their last result.
     """
+    deadline = chunk_started + settings.EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS
+    # Called right after the first pass, so this is that pass's duration.
+    last_pass_seconds = time.monotonic() - chunk_started
     for wave, delay in enumerate(RETRY_WAVE_DELAYS_SECONDS, start=1):
         pending = [
             i for i, r in enumerate(results) if r.get("failed") and r.get("retryable")
         ]
         if not pending:
             break
+        # Hitting the task time limit would discard every row, so keep what we have.
+        if time.monotonic() + delay + last_pass_seconds > deadline:
+            logger.warning(
+                f"[_rerun_failed_rows] Skipping remaining waves, not enough time left | "
+                f"wave={wave} | delay_s={delay} | rows={len(pending)}"
+            )
+            break
         logger.info(
             f"[_rerun_failed_rows] Waiting before re-run | wave={wave} | "
             f"delay_s={delay} | rows={len(pending)}"
         )
         time.sleep(delay)
+        pass_started = time.monotonic()
         rerun = _run_in_pool(
             items=[items[i] for i in pending],
             worker=worker,
             max_workers=settings.EVAL_FAST_API_CONCURRENCY,
         )
+        last_pass_seconds = time.monotonic() - pass_started
         for i, result in zip(pending, rerun, strict=True):
             results[i] = result
     return results
@@ -475,13 +488,17 @@ def run_response_chunk(
             item=item,
         )
 
+    chunk_started = time.monotonic()
     results = _run_in_pool(
         items=dataset_items_slice,
         worker=worker,
         max_workers=settings.EVAL_FAST_API_CONCURRENCY,
     )
     results = _rerun_failed_rows(
-        items=dataset_items_slice, results=results, worker=worker
+        items=dataset_items_slice,
+        results=results,
+        worker=worker,
+        chunk_started=chunk_started,
     )
 
     raw_output_url = _upload_unit_to_s3(

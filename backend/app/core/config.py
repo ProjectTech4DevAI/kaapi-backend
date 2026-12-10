@@ -216,8 +216,9 @@ class Settings(BaseSettings):
     DOC_TRANSFORMATION_PENDING_THRESHOLD_MINUTES: int = 30
     # A fast run stuck in `processing` past this with no chunk progress is stalled;
     # the cron healer re-enqueues its missing chunk tasks. Must exceed
-    # EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS, or a chunk mid-wave is re-run and re-billed.
-    EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 20
+    # EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS plus queue delay (~10 min), or a chunk
+    # still in its retry waves is re-run and re-billed.
+    EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 30
     PENDING_JOB_QUERY_TIMEOUT_MS: int = 1000
 
     LLM_CALL_RETENTION_HOURS: int = Field(default=168, ge=1)
