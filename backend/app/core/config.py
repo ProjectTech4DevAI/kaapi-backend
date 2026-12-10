@@ -215,8 +215,9 @@ class Settings(BaseSettings):
     COLLECTION_PENDING_THRESHOLD_MINUTES: int = 30
     DOC_TRANSFORMATION_PENDING_THRESHOLD_MINUTES: int = 30
     # A fast run stuck in `processing` past this with no chunk progress is stalled;
-    # the cron healer re-enqueues its missing chunk tasks.
-    EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 15
+    # the cron healer re-enqueues its missing chunk tasks. Must exceed
+    # EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS, or a chunk mid-wave is re-run and re-billed.
+    EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 20
     PENDING_JOB_QUERY_TIMEOUT_MS: int = 1000
 
     LLM_CALL_RETENTION_HOURS: int = Field(default=168, ge=1)
@@ -234,6 +235,8 @@ class Settings(BaseSettings):
     # Items per responses chunk task; smaller = more parallel workers and each
     # task well under CELERY_TASK_SOFT_TIME_LIMIT.
     EVAL_FAST_CHUNK_SIZE: int = 50
+    # One pool pass (~300s) + retry waves (480s) + a full re-run pass (~300s).
+    EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS: int = 1080
 
     # Evaluation iteration loop (eval -> improve-prompt -> eval, LangGraph-orchestrated).
     EVAL_ITERATION_MAX_ROUNDS_DEFAULT: int = 10

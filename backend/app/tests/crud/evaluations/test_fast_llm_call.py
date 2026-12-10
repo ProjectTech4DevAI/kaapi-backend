@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import openai
 import pytest
@@ -244,24 +244,6 @@ class TestResponseLatency:
         assert result["failed"] is True
         assert result["latency_ms"] is None
 
-    def test_retry_exhausted_row_has_no_latency(
-        self, fast_clock: MagicMock, no_backoff: list[float]
-    ) -> None:
-        with patch(
-            "app.crud.evaluations.fast.execute_llm_call",
-            return_value=BlockResult(error="provider 503", retryable=True),
-        ) as mock_execute:
-            result = _llm_call_for_item(
-                config=_config(),
-                project_id=PROJECT_ID,
-                organization_id=ORG_ID,
-                item=_item(),
-            )
-
-        assert mock_execute.call_count == 3
-        assert result["failed"] is True
-        assert result["latency_ms"] is None
-
     def test_missing_question_has_no_latency(self, fast_clock: MagicMock) -> None:
         result, _ = _run_item(
             BlockResult(response=text_llm_call_response()), item=_item(question=None)
@@ -430,19 +412,3 @@ class TestExecuteLlmCallForQuestion:
         assert call["organization_id"] == ORG_ID
         assert isinstance(call["query"], QueryParams)
         assert call["seen_input"] == QUESTION
-
-    def test_each_retried_attempt_gets_a_fresh_query_and_job_id(
-        self, no_backoff: list[float]
-    ) -> None:
-        """execute_llm_call mutates the query in place; each attempt needs a new one."""
-        first, second = self._capture(
-            [
-                BlockResult(error="provider 503", retryable=True),
-                BlockResult(response=text_llm_call_response()),
-            ]
-        )
-
-        assert first["query"] is not second["query"]
-        assert second["seen_input"] == QUESTION
-        assert isinstance(second["job_id"], UUID)
-        assert first["job_id"] != second["job_id"]

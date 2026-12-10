@@ -46,6 +46,7 @@ class TestBuildResponseResult:
             "input_to_llm",
             "output_from_llm",
             "latency_ms",
+            "retryable",
         }
 
     def test_optional_fields_default_to_none(self) -> None:
