@@ -18,16 +18,17 @@ Flow for one submission (strict and lenient run in parallel, each with its own c
 Network only: no database connection is held while a provider call is in flight.
 """
 
-import json
 import logging
-import random
-import time
 from concurrent.futures import ThreadPoolExecutor
-from http import HTTPStatus
 from typing import Any
+from uuid import UUID
 
+import httpx
 import requests
+import sentry_sdk
+from google.auth import exceptions as google_auth_errors
 from google.auth.transport.requests import AuthorizedSession
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -42,8 +43,8 @@ from app.core.telemetry import (
     set_gen_ai_response_attributes,
     suppress_http_instrumentation,
 )
+from app.core.telemetry.constants import DUPLICATE_DETECTION_ASSESSMENT_ID
 from app.models.assessment.duplicate_detection import (
-    MAX_SIMILARITY_SCORE,
     DetectionErrors,
     DetectionLevel,
     DuplicateDetectionResult,
@@ -51,7 +52,7 @@ from app.models.assessment.duplicate_detection import (
     StrictVerdict,
 )
 from app.models.config.assessment_blob import AssessmentConfigBlob
-from app.models.llm import NativeCompletionConfig, QueryParams
+from app.models.llm import LLMCallResponse, NativeCompletionConfig
 from app.models.llm.request import CompletionType
 from app.services.assessment.api.batch import PipelineStage, stage_params, stage_prompt
 from app.services.assessment.validators import normalize_llm_text
@@ -64,6 +65,13 @@ tracer = trace.get_tracer(__name__)
 MS_PER_SECOND = 1000
 LLM_OPERATION = "chat"
 GEN_AI_CHAT_OP = "gen_ai.chat"
+
+# Sent to the client for any failure in Kaapi's own code; the details stay in the logs and Sentry.
+INTERNAL_ERROR = (
+    "[KAAPI] Duplicate detection failed because of an internal error in Kaapi "
+    "(code: internal_error). It was not caused by your request or your Google "
+    "account. Retry; if it persists, contact Kaapi with this job's id."
+)
 
 
 def step_context() -> otel_context.Context:
@@ -123,10 +131,6 @@ class DuplicateDetector(GoogleGCPProvider):
         Returns the candidate texts in rank order, or an error message if the search failed.
         A long entry can come back as several chunks; these are joined into one candidate.
         """
-        # The mocked wait for search + model sits on the model call, so search returns at once.
-        if settings.DEDUP_MOCK_PROVIDER_CALLS:
-            return [f"Mock corpus entry {i}" for i in range(1, top_k + 1)], None
-
         _, project, _, location, *_ = corpora[0].split("/")
 
         try:
@@ -143,21 +147,13 @@ class DuplicateDetector(GoogleGCPProvider):
             )
             response.raise_for_status()
 
-        except requests.RequestException as exc:
-            status = getattr(exc.response, "status_code", None)
-            hint = (
-                "Rate limited by Vertex, retry later."
-                if status == HTTPStatus.TOO_MANY_REQUESTS
-                else "Check the corpus name, its region and the service account's access."
-            )
-
+        except (requests.RequestException, google_auth_errors.GoogleAuthError) as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
             error = (
-                f"[VERTEX] Corpus search failed (code: {status or type(exc).__name__}). "
-                f"{hint}"
+                f"[VERTEX] Corpus search failed (code: {status or type(exc).__name__}): "
+                f"{self._vertex_message(response) if status else exc}"
             )
-
-            # Warning only: the service raises the labelled Sentry issue for this failure.
-            logger.warning(f"[DuplicateDetector.search] {error}", exc_info=True)
 
             return [], error
 
@@ -171,8 +167,21 @@ class DuplicateDetector(GoogleGCPProvider):
 
         return ["\n".join(chunks) for chunks in by_source.values()], None
 
+    @staticmethod
+    def _vertex_message(response: requests.Response) -> str:
+        """Vertex's own error status and message, passed to the client unchanged."""
+        try:
+            error = response.json()["error"]
+            return f"{error['status']}: {error['message']}"
+        except (ValueError, KeyError, TypeError):
+            return response.text
+
     def _ask(
-        self, blob: AssessmentConfigBlob, query: str, level: DetectionLevel
+        self,
+        blob: AssessmentConfigBlob,
+        query: str,
+        level: DetectionLevel,
+        assessment_id: UUID,
     ) -> tuple[str | None, dict[str, str], str | None]:
         """Model output for one level, with the tag -> corpus text map it may cite."""
         params = stage_params(blob, PipelineStage.ASSESSMENT)
@@ -231,23 +240,9 @@ class DuplicateDetector(GoogleGCPProvider):
                 params=params,
             )
 
-            if settings.DEDUP_MOCK_PROVIDER_CALLS:
-                jitter = settings.DEDUP_MOCK_JITTER_RATIO
-                time.sleep(
-                    settings.DEDUP_MOCK_LATENCY_SECONDS
-                    * random.uniform(1 - jitter, 1 + jitter)
-                )
-                return self._mock_answer(level), by_tag, None
-
             # LLM CALL: the model judges the submission against the retrieved candidates and cites them by tag.
-            response, error = self.execute(
-                completion_config=NativeCompletionConfig(
-                    provider=f"{blob.assessment.provider}-native",
-                    type=CompletionType.TEXT,
-                    params=mapped,
-                ),
-                query=QueryParams(input=prompt),
-                resolved_input=prompt,
+            response, error = self._call_model(
+                mapped, prompt, blob.assessment.provider, assessment_id
             )
 
             if response is None:
@@ -258,11 +253,55 @@ class DuplicateDetector(GoogleGCPProvider):
 
         return response.response.output.content.value, by_tag, None
 
+    def _call_model(
+        self,
+        mapped: dict[str, Any],
+        prompt: str,
+        provider: str,
+        assessment_id: UUID,
+    ) -> tuple[LLMCallResponse | None, str | None]:
+        """Gemini call that passes Google's own error status and message to the client unchanged."""
+        try:
+            return self._execute_text(
+                completion_config=NativeCompletionConfig(
+                    provider=f"{provider}-native",
+                    type=CompletionType.TEXT,
+                    params=mapped,
+                ),
+                resolved_input=prompt,
+            )
+
+        except genai_errors.APIError as exc:
+            google_error = f"{exc.status}: {exc.message}" if exc.status else exc.message
+            error = (
+                f"[GOOGLE_GCP] Gemini call failed (code: {exc.code}): {google_error}"
+            )
+
+        except (httpx.TransportError, google_auth_errors.GoogleAuthError) as exc:
+            error = (
+                f"[GOOGLE_GCP] Gemini call failed (code: {type(exc).__name__}): {exc}"
+            )
+
+        except Exception as exc:
+            # Tagged here: the task's scope tags are not guaranteed to reach this pool thread.
+            with sentry_sdk.new_scope() as scope:
+                scope.set_tag(DUPLICATE_DETECTION_ASSESSMENT_ID, str(assessment_id))
+                logger.error(
+                    f"[DuplicateDetector._call_model] Internal error | "
+                    f"{type(exc).__name__}: {exc} | assessment_id: {assessment_id}",
+                    exc_info=True,
+                )
+            return None, INTERNAL_ERROR
+
+        return None, error
+
     def check_strict(
-        self, blob: AssessmentConfigBlob, query: str
+        self, blob: AssessmentConfigBlob, query: str, assessment_id: UUID
     ) -> tuple[StrictVerdict | None, str | None]:
         """Strict verdict; a duplicate is accepted only when it cites a retrieved entry."""
-        text, by_tag, error = self._ask(blob, query, DetectionLevel.STRICT)
+        text, by_tag, error = self._ask(
+            blob, query, DetectionLevel.STRICT, assessment_id
+        )
 
         if error:
             return None, error
@@ -286,10 +325,12 @@ class DuplicateDetector(GoogleGCPProvider):
             return None, self._invalid_output(DetectionLevel.STRICT)
 
     def check_lenient(
-        self, blob: AssessmentConfigBlob, query: str
+        self, blob: AssessmentConfigBlob, query: str, assessment_id: UUID
     ) -> tuple[list[LenientMatch] | None, str | None]:
         """Scored matches, highest first; an entry cited twice keeps its higher score."""
-        text, by_tag, error = self._ask(blob, query, DetectionLevel.LENIENT)
+        text, by_tag, error = self._ask(
+            blob, query, DetectionLevel.LENIENT, assessment_id
+        )
 
         if error:
             return None, error
@@ -313,28 +354,19 @@ class DuplicateDetector(GoogleGCPProvider):
             return None, self._invalid_output(DetectionLevel.LENIENT)
 
     @staticmethod
-    def _mock_answer(level: DetectionLevel) -> str:
-        """A valid model answer citing C1, used when provider calls are mocked for load testing."""
-        if level == DetectionLevel.STRICT:
-            return json.dumps({"is_duplicate": True, "citation": "C1"})
-
-        return json.dumps(
-            {"matches": [{"score": MAX_SIMILARITY_SCORE, "citation": "C1"}]}
-        )
-
-    @staticmethod
     def _invalid_output(level: DetectionLevel) -> str:
-        error = (
+        return (
             f"[KAAPI] The model's answer for the {level} check did not match the "
             f"expected shape. Retry; if it persists, review the config's output schema."
         )
 
-        logger.warning(f"[DuplicateDetector._invalid_output] {error}")
-
-        return error
-
     def detect(
-        self, *, query: str, strict: AssessmentConfigBlob, lenient: AssessmentConfigBlob
+        self,
+        *,
+        assessment_id: UUID,
+        query: str,
+        strict: AssessmentConfigBlob,
+        lenient: AssessmentConfigBlob,
     ) -> DuplicateDetectionResult:
         """
         Run both checks in parallel, so a job takes as long as the slower check, not both.
@@ -345,8 +377,10 @@ class DuplicateDetector(GoogleGCPProvider):
             max_workers=2, initializer=otel_context.attach, initargs=(step_context(),)
         ) as pool:
             # strict and lenient run in parallel, each with its own config and vector store.
-            strict_future = pool.submit(self.check_strict, strict, query)
-            lenient_future = pool.submit(self.check_lenient, lenient, query)
+            strict_future = pool.submit(self.check_strict, strict, query, assessment_id)
+            lenient_future = pool.submit(
+                self.check_lenient, lenient, query, assessment_id
+            )
 
             verdict, strict_error = strict_future.result()
             matches, lenient_error = lenient_future.result()

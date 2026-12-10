@@ -20,7 +20,11 @@ from app.celery.utils import start_duplicate_detection
 from app.core.config import settings
 from app.core.db import engine
 from app.core.telemetry import suppress_http_instrumentation
-from app.core.telemetry.constants import TENANT_ORG_ID, TENANT_PROJECT_ID
+from app.core.telemetry.constants import (
+    DUPLICATE_DETECTION_ASSESSMENT_ID,
+    TENANT_ORG_ID,
+    TENANT_PROJECT_ID,
+)
 from app.crud.assessment import api
 from app.crud.assessment import duplicate_detection as crud
 from app.crud.config import ConfigVersionCrud
@@ -41,6 +45,7 @@ from app.models.config.config import ConfigTag
 from app.models.provider_credentials import Provider
 from app.models.webhook_log import WebhookResourceTypeEnum
 from app.services.assessment.duplicate_detection.detector import (
+    INTERNAL_ERROR,
     DuplicateDetector,
     step_context,
 )
@@ -240,7 +245,7 @@ def submit(
         )
 
         trace.get_current_span().set_attribute(
-            "duplicate_detection.assessment_id", str(assessment.id)
+            DUPLICATE_DETECTION_ASSESSMENT_ID, str(assessment.id)
         )
 
     try:
@@ -304,7 +309,7 @@ def _store(
     else:
         status = AssessmentStatus.COMPLETED_WITH_ERRORS
 
-    span.set_attribute("duplicate_detection.assessment_id", str(assessment.id))
+    span.set_attribute(DUPLICATE_DETECTION_ASSESSMENT_ID, str(assessment.id))
     span.set_attribute("duplicate_detection.status", status)
     span.set_attribute(TENANT_ORG_ID, str(assessment.organization_id))
     span.set_attribute(TENANT_PROJECT_ID, str(assessment.project_id))
@@ -328,6 +333,14 @@ def _store(
     )
 
     return status
+
+
+def _tag_job(assessment: Assessment) -> None:
+    """Tag the task's Sentry scope with the job id and tenant, so a client's job id finds its error events."""
+    # Celery runs each task in its own isolation scope, so these tags do not leak into the next job.
+    sentry_sdk.set_tag(DUPLICATE_DETECTION_ASSESSMENT_ID, str(assessment.id))
+    sentry_sdk.set_tag(TENANT_ORG_ID, str(assessment.organization_id))
+    sentry_sdk.set_tag(TENANT_PROJECT_ID, str(assessment.project_id))
 
 
 def _report_detection_errors(
@@ -431,6 +444,8 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
         if assessment is None:
             return
 
+        _tag_job(assessment)
+
         request = assessment.input
         organization_id = assessment.organization_id
         project_id = assessment.project_id
@@ -468,6 +483,7 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
             )
 
             result = detector.detect(
+                assessment_id=assessment_id,
                 query=request["query"],
                 strict=blobs[DetectionLevel.STRICT],
                 lenient=blobs[DetectionLevel.LENIENT],
@@ -476,19 +492,15 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
 
         # Any failure still becomes a stored FAILED result and a webhook, so the caller is never left waiting.
         except Exception as exc:
-            error = (
-                f"[KAAPI] Duplicate detection could not run "
-                f"(code: {type(exc).__name__}): {exc}. Contact Kaapi."
-            )
-
             logger.error(
-                f"[run_duplicate_detection] {error} | assessment_id: {assessment_id}",
+                f"[run_duplicate_detection] Internal error | {type(exc).__name__}: "
+                f"{exc} | assessment_id: {assessment_id}",
                 exc_info=True,
             )
 
             session.rollback()
             result = DuplicateDetectionResult(
-                errors=DetectionErrors(strict=error, lenient=error)
+                errors=DetectionErrors(strict=INTERNAL_ERROR, lenient=INTERNAL_ERROR)
             )
 
         status = _store(
@@ -519,6 +531,8 @@ def fail_interrupted(*, assessment_id: UUID) -> None:
 
         if assessment is None:
             return
+
+        _tag_job(assessment)
 
         logger.error(
             f"[fail_interrupted] Duplicate detection worker stopped before finishing; "

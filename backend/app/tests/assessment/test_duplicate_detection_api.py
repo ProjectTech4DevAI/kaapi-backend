@@ -615,8 +615,8 @@ class TestRunJob:
 
         assert db.get(Assessment, job_id).status == AssessmentStatus.FAILED
         errors = worker.sent[0]["payload"]["data"]["errors"]
-        assert errors["strict"] == errors["lenient"]
-        assert "could not run (code: KeyError)" in errors["strict"]
+        assert errors["strict"] == errors["lenient"] == worker.service.INTERNAL_ERROR
+        assert "knowledge_base_ids" not in errors["strict"]
 
     @pytest.mark.parametrize(
         "status",
@@ -732,7 +732,7 @@ def _answer(detector, text: str | None, error: str | None = None) -> None:
             ),
         )
     )
-    detector.execute = lambda **_: (response, error)
+    detector._call_model = lambda *_: (response, error)
 
 
 def _level_blob(schema: dict) -> AssessmentConfigBlob:
@@ -783,7 +783,9 @@ class TestCheckStrict:
             detector, '{"difference": "none", "is_duplicate": true, "citation": "C2"}'
         )
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "rain alarm")
+        verdict, error = detector.check_strict(
+            _level_blob(STRICT_SCHEMA), "rain alarm", uuid4()
+        )
 
         assert error is None
         assert verdict.model_dump() == {
@@ -797,7 +799,7 @@ class TestCheckStrict:
             detector, '{"difference": "x", "is_duplicate": false, "citation": "C1"}'
         )
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert error is None
         assert verdict.model_dump() == {"is_duplicate": False, "citation": None}
@@ -806,7 +808,7 @@ class TestCheckStrict:
         self._with_candidates(detector, "CID: 1\nTitle: Fan")
         _answer(detector, '{"difference": "x", "is_duplicate": true, "citation": "C9"}')
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert verdict is None
         assert "strict check did not match the expected shape" in error
@@ -815,9 +817,9 @@ class TestCheckStrict:
         self, detector
     ) -> None:
         self._with_candidates(detector)
-        detector.execute = lambda **_: pytest.fail("the model must not be called")
+        detector._call_model = lambda *_: pytest.fail("the model must not be called")
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert (verdict.is_duplicate, error) == (False, None)
 
@@ -825,9 +827,9 @@ class TestCheckStrict:
         import requests
 
         detector.http.post.side_effect = requests.Timeout("slow")
-        detector.execute = lambda **_: pytest.fail("the model must not be called")
+        detector._call_model = lambda *_: pytest.fail("the model must not be called")
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert verdict is None
         assert error.startswith("[VERTEX]")
@@ -836,7 +838,7 @@ class TestCheckStrict:
         self._with_candidates(detector, "CID: 1\nTitle: Fan")
         _answer(detector, None, error="[GOOGLE_GCP] Resource not found (code: 404)")
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert verdict is None
         assert error == "[GOOGLE_GCP] Resource not found (code: 404)"
@@ -857,7 +859,9 @@ class TestCheckLenient:
             ' {"score": 2, "citation": "C1"}]}',
         )
 
-        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
+        matches, error = detector.check_lenient(
+            _level_blob(LENIENT_SCHEMA), "q", uuid4()
+        )
 
         assert error is None
         assert [m.model_dump() for m in matches] == [
@@ -869,7 +873,9 @@ class TestCheckLenient:
         detector.http.post.return_value = _search_response(("gs://b/1", "CID: 1"))
         _answer(detector, '{"matches": [{"score": 9, "citation": "C1"}]}')
 
-        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
+        matches, error = detector.check_lenient(
+            _level_blob(LENIENT_SCHEMA), "q", uuid4()
+        )
 
         assert matches is None
         assert "lenient check did not match the expected shape" in error
@@ -879,13 +885,14 @@ class TestDetect:
     def test_runs_both_levels_and_keeps_their_errors_apart(self, detector) -> None:
         from app.models.assessment.duplicate_detection import StrictVerdict
 
-        detector.check_strict = lambda blob, query: (
+        detector.check_strict = lambda *_: (
             StrictVerdict(is_duplicate=False),
             None,
         )
-        detector.check_lenient = lambda blob, query: (None, "lenient broke")
+        detector.check_lenient = lambda *_: (None, "lenient broke")
 
         result = detector.detect(
+            assessment_id=uuid4(),
             query="q",
             strict=_level_blob(STRICT_SCHEMA),
             lenient=_level_blob(LENIENT_SCHEMA),
@@ -897,42 +904,6 @@ class TestDetect:
             "strict": None,
             "lenient": "lenient broke",
         }
-
-
-class TestMockProviderCalls:
-    @pytest.fixture(autouse=True)
-    def mocked(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(settings, "DEDUP_MOCK_PROVIDER_CALLS", True)
-        with patch(f"{DETECTOR}.time.sleep") as sleep:
-            yield sleep
-
-    def test_search_returns_mock_entries_without_calling_vertex(self, detector) -> None:
-        found, error = detector.search(["projects/p/locations/l/ragCorpora/1"], "q", 2)
-
-        assert (found, error) == (["Mock corpus entry 1", "Mock corpus entry 2"], None)
-        detector.http.post.assert_not_called()
-
-    def test_strict_cites_the_first_mock_entry_without_calling_the_model(
-        self, detector, mocked
-    ) -> None:
-        detector.execute = lambda **_: pytest.fail("the model must not be called")
-
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
-
-        assert error is None
-        assert verdict.model_dump() == {
-            "is_duplicate": True,
-            "citation": "Mock corpus entry 1",
-        }
-        mocked.assert_called_once()
-
-    def test_lenient_scores_the_first_mock_entry_highest(self, detector) -> None:
-        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
-
-        assert error is None
-        assert [match.model_dump() for match in matches] == [
-            {"score": 5, "citation": "Mock corpus entry 1"}
-        ]
 
 
 class TestCredentialCache:
