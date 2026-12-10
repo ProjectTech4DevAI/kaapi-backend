@@ -27,9 +27,24 @@ from app.models.llm.decision import (
     DecisionContent,
     DecisionOutput,
 )
-from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
+from app.services.llm.providers.base import (
+    BaseProvider,
+    ContentPart,
+    MultiModalInput,
+    TransientProviderError,
+)
 
 logger = logging.getLogger(__name__)
+
+TRANSIENT_STATUS_CODES = frozenset({408, 409, 429})
+
+
+def _is_transient(exc: openai.OpenAIError) -> bool:
+    """Connection errors, 408/409/429 and 5xx."""
+    if isinstance(exc, openai.APIConnectionError):
+        return True
+    status = getattr(exc, "status_code", None)
+    return status is not None and (status in TRANSIENT_STATUS_CODES or status >= 500)
 
 
 class OpenAIProvider(BaseProvider):
@@ -244,7 +259,7 @@ class OpenAIProvider(BaseProvider):
                 f"provider={completion_config.provider}",
                 exc_info=True,
             )
-            return None, error_message
+            return None, TransientProviderError(error_message)
 
         except openai.AuthenticationError as e:
             error_message = (
@@ -309,7 +324,7 @@ class OpenAIProvider(BaseProvider):
                 f"provider={completion_config.provider}",
                 exc_info=True,
             )
-            return None, error_message
+            return None, TransientProviderError(error_message)
 
         except openai.APITimeoutError as e:
             error_message = (
@@ -321,7 +336,7 @@ class OpenAIProvider(BaseProvider):
                 f"provider={completion_config.provider}",
                 exc_info=True,
             )
-            return None, error_message
+            return None, TransientProviderError(error_message)
 
         except openai.OpenAIError as e:
             error_message = f"OpenAI error: {e}. If this persists, contact Kaapi."
@@ -330,7 +345,11 @@ class OpenAIProvider(BaseProvider):
                 f"provider={completion_config.provider}",
                 exc_info=True,
             )
-            return None, error_message
+            return None, (
+                TransientProviderError(error_message)
+                if _is_transient(e)
+                else error_message
+            )
 
         except Exception as e:
             error_message = f"Unexpected error: {e}"

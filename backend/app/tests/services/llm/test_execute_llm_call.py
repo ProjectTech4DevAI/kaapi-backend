@@ -29,6 +29,7 @@ from app.models.llm.request import (
 )
 from app.services.llm.chain.types import BlockResult
 from app.services.llm.jobs import execute_llm_call
+from app.services.llm.providers.base import TransientProviderError
 from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import get_project
 
@@ -408,12 +409,22 @@ class TestGuardrailOutcome:
 class TestRetryableFlag:
     """Pin `BlockResult.retryable` where it is set."""
 
-    def test_provider_failure_is_retryable(self, db: Session, provider):
-        provider.execute.return_value = (None, "API rate limit exceeded")
+    def test_transient_provider_failure_is_retryable(self, db: Session, provider):
+        provider.execute.return_value = (
+            None,
+            TransientProviderError("API rate limit exceeded"),
+        )
 
         result = call(db, build_blob(TEXT_COMPLETION))
 
         assert result.retryable is True
+
+    def test_other_provider_failure_is_not_retryable(self, db: Session, provider):
+        provider.execute.return_value = (None, "OpenAI permission denied")
+
+        result = call(db, build_blob(TEXT_COMPLETION))
+
+        assert result.retryable is False
 
     def test_proxy_connect_failure_is_not_retryable_after_inline_retries(
         self, db: Session, provider, proxy_http
