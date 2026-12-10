@@ -58,7 +58,7 @@ from app.services.assessment.api.batch import (
 )
 from app.services.assessment.api.results import build_result
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
 
 OUTPUT_SCHEMA = {
@@ -97,7 +97,7 @@ def _blob_dict(
     *,
     topic_relevance: bool | None = None,
     provider: str = "openai",
-    model: str = "gpt-4o",
+    model: str = OPENAI_DEFAULT_MODEL,
     input_schema: dict | None = None,
     submission: str = "assess {a}",
     topic_submission: str | None = None,
@@ -107,7 +107,7 @@ def _blob_dict(
     own optional prompt template."""
     pre_filters: dict = {}
     if topic_relevance is not None:
-        params: dict = {"model": "gpt-4o", "instructions": TOPIC_CRITERIA}
+        params: dict = {"model": OPENAI_DEFAULT_MODEL, "instructions": TOPIC_CRITERIA}
         if topic_submission is not None:
             params["submission"] = topic_submission
         pre_filters["topic_relevance"] = {
@@ -298,7 +298,7 @@ class TestStageProviderModel:
         blob = _blob(topic_relevance=True)
         assert stage_provider_model(blob, PipelineStage.TOPIC_RELEVANCE.value) == (
             "openai",
-            "gpt-4o",
+            OPENAI_DEFAULT_MODEL,
         )
 
 
@@ -694,7 +694,7 @@ def _bag_for(pipeline, *, total, callback="https://hook.example/cb", provider="o
         "counters": {},
         "gate_passed": [True] * total,
         "provider": provider,
-        "model": "gpt-4o",
+        "model": OPENAI_DEFAULT_MODEL,
         "input_schema": None,
         "callback_url": callback,
         "request_metadata": {"ref": "x"},
@@ -1301,7 +1301,7 @@ class TestSubmitProviderBatch:
         ):
             with pytest.raises(ValueError, match="No batch rows built"):
                 _submit_provider_batch(
-                    **self._kwargs(db, auth, "openai", {"model": "gpt-4o"})
+                    **self._kwargs(db, auth, "openai", {"model": OPENAI_DEFAULT_MODEL})
                 )
 
 

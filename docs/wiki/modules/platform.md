@@ -59,6 +59,8 @@ provider with no rows is invisible to the config UI.
 
 A `config.effort` key marks a reasoning model (`is_reasoning_model`): the OpenAI
 mapper routes `effort` into `reasoning`, and config-version updates strip
-`temperature`. A missing (provider, model) row only logs a warning at config
-save — validation is liberal — but the model then gets no effort handling and
-no cost estimate (`pricing` NULL also means no estimate).
+`temperature`. For OpenAI, a missing or inactive model row is rejected (400,
+pointing at `DEFAULT_TEXT_MODELS["openai"]`) at config/version save, inline
+`/llm/call`, and stored-config resolution (`crud/model_config.py:_validate_model_or_raise`).
+Other providers only log a warning, and the model then gets no effort handling
+and no cost estimate (`pricing` NULL also means no estimate).

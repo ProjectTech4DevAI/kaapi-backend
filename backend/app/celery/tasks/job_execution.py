@@ -40,7 +40,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import propagate, trace
 from opentelemetry.context import Context
 
-from app.celery.celery_app import EVALUATIONS_QUEUE, celery_app
+from app.celery.celery_app import DEDUP_QUEUE, EVALUATIONS_QUEUE, celery_app
 from app.celery.utils import gevent_timeout
 from app.core.config import settings
 from app.core.telemetry import LogModuleEnum, log_context
@@ -355,7 +355,7 @@ def run_assessment_response(self, execution_id: int, trace_id: str, **kwargs):
 
 @celery_app.task(
     bind=True,
-    queue="default",
+    queue=DEDUP_QUEUE,
     priority=9,
     # A lost worker fails the task, so its link_error handler runs instead of a silent requeue.
     reject_on_worker_lost=False,
@@ -369,7 +369,7 @@ def run_duplicate_detection(self, assessment_id: str, trace_id: str, **kwargs):
     return service.run_duplicate_detection(assessment_id=UUID(assessment_id))
 
 
-@celery_app.task(queue="default", priority=9)
+@celery_app.task(queue=DEDUP_QUEUE, priority=9)
 def fail_duplicate_detection(
     failed_task_id: str,
     *,

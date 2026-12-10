@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete
@@ -142,6 +143,19 @@ def get_provider_credential(
         return creds if full else decrypt_credentials(creds.credential)
 
     return None
+
+
+def get_credential_updated_at(
+    *, session: Session, org_id: int, project_id: int, provider: str
+) -> datetime | None:
+    """When a project's credential for a provider last changed; None when it has none."""
+    return session.exec(
+        select(Credential.updated_at).where(
+            Credential.organization_id == org_id,
+            Credential.project_id == project_id,
+            Credential.provider == provider,
+        )
+    ).one_or_none()
 
 
 def get_providers(*, session: Session, org_id: int, project_id: int) -> list[str]:
