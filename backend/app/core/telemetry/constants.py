@@ -33,6 +33,7 @@ TENANT_PROJECT_ID = "tenant.project_id"
 # --- Request and job identity ---
 CORRELATION_ID = "correlation_id"
 JOB_ID = "job.id"
+DUPLICATE_DETECTION_ASSESSMENT_ID = "duplicate_detection.assessment_id"
 
 # --- GenAI: OTel semconv keys above, plus Sentry AI Insights keys semconv doesn't define ---
 GEN_AI_REQUEST_AVAILABLE_TOOLS = "gen_ai.request.available_tools"
