@@ -432,8 +432,17 @@ def run_tts_sync_generation(
     )
 
 
-@celery_app.task(bind=True, queue=EVALUATIONS_QUEUE, priority=9)
-@gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "run_evaluation_fast_chunk")
+# Longer limits than the default: the chunk waits out provider outages in retry waves.
+@celery_app.task(
+    bind=True,
+    queue=EVALUATIONS_QUEUE,
+    priority=9,
+    soft_time_limit=settings.EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS,
+    time_limit=settings.EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS,
+)
+@gevent_timeout(
+    settings.EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS, "run_evaluation_fast_chunk"
+)
 def run_evaluation_fast_chunk(
     self: Task,
     eval_run_id: int,

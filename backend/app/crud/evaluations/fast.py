@@ -28,8 +28,9 @@ See `Fast Evaluation SRD.md` for the full design.
 """
 
 import logging
+import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
@@ -109,7 +110,7 @@ from app.crud.evaluations.response_parsing import (
     extract_file_search_chunks,
     field_value,
 )
-from app.crud.evaluations.retry import retry_llm_call, retry_openai_call
+from app.crud.evaluations.retry import RETRY_WAVE_DELAYS_SECONDS, retry_openai_call
 from app.crud.evaluations.score import (
     JUDGE_FAILED_REASON,
     EvaluationScore,
@@ -136,7 +137,6 @@ from app.services.llm.jobs import execute_llm_call
 logger = logging.getLogger(__name__)
 
 _retry_openai_call = retry_openai_call(logger)
-_retry_llm_call = retry_llm_call(logger)
 
 
 @_retry_openai_call
@@ -154,17 +154,58 @@ def _run_in_pool(
     worker: Callable[[Any], dict[str, Any]],
     max_workers: int,
 ) -> list[dict[str, Any]]:
-    """Fan `worker` out over `items` in a thread pool, collecting every result."""
-    results: list[dict[str, Any]] = []
+    """Fan `worker` out over `items` in a thread pool; results keep `items` order."""
     workers = max(1, min(max_workers, len(items) or 1))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [executor.submit(worker, item) for item in items]
-        for future in as_completed(futures):
-            results.append(future.result())
+        return [future.result() for future in futures]
+
+
+def _rerun_failed_rows(
+    *,
+    items: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    worker: Callable[[Any], dict[str, Any]],
+    chunk_started: float,
+) -> list[dict[str, Any]]:
+    """Re-run retryable failed rows after each wave delay, until none are left.
+
+    Waits are shared by the whole chunk, so a provider outage of a few minutes is
+    waited out without per-row sleeps. Rows failing every wave keep their last result.
+    """
+    deadline = chunk_started + settings.EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS
+    # Called right after the first pass, so this is that pass's duration.
+    last_pass_seconds = time.monotonic() - chunk_started
+    for wave, delay in enumerate(RETRY_WAVE_DELAYS_SECONDS, start=1):
+        pending = [
+            i for i, r in enumerate(results) if r.get("failed") and r.get("retryable")
+        ]
+        if not pending:
+            break
+        # Hitting the task time limit would discard every row, so keep what we have.
+        if time.monotonic() + delay + last_pass_seconds > deadline:
+            logger.warning(
+                f"[_rerun_failed_rows] Skipping remaining waves, not enough time left | "
+                f"wave={wave} | delay_s={delay} | rows={len(pending)}"
+            )
+            break
+        logger.info(
+            f"[_rerun_failed_rows] Waiting before re-run | wave={wave} | "
+            f"delay_s={delay} | rows={len(pending)}"
+        )
+        time.sleep(delay)
+        pass_started = time.monotonic()
+        rerun = _run_in_pool(
+            items=[items[i] for i in pending],
+            worker=worker,
+            max_workers=settings.EVAL_FAST_API_CONCURRENCY,
+        )
+        last_pass_seconds = time.monotonic() - pass_started
+        for i, result in zip(pending, rerun, strict=True):
+            results[i] = result
     return results
 
 
-@_retry_llm_call
 def _execute_llm_call_for_question(
     *,
     config: LLMCallConfig,
@@ -227,7 +268,7 @@ def _llm_call_for_item(
     )
     question_id = (item.get("metadata") or {}).get("question_id")
 
-    def failed_result(generated_output: str) -> ResponseResult:
+    def failed_result(generated_output: str, retryable: bool = False) -> ResponseResult:
         return build_response_result(
             item_id=item_id,
             question=question,
@@ -235,6 +276,7 @@ def _llm_call_for_item(
             question_id=question_id,
             generated_output=generated_output,
             failed=True,
+            retryable=retryable,
         )
 
     if not question:
@@ -265,7 +307,7 @@ def _llm_call_for_item(
             f"[_llm_call_for_item] Item failed | item_id={item_id} | "
             f"error={result.error}"
         )
-        return failed_result(f"ERROR: {result.error}")
+        return failed_result(f"ERROR: {result.error}", retryable=result.retryable)
 
     guardrail, input_to_llm, output_from_llm = _guardrail_fields(result)
     if result.guardrail_outcome is not None:
@@ -438,15 +480,25 @@ def run_response_chunk(
     # Native params are a dict, Kaapi params a typed model; field_value reads either.
     model = field_value(config_blob.completion.params, "model")
 
-    results = _run_in_pool(
-        items=dataset_items_slice,
-        worker=lambda item: _llm_call_for_item(
+    def worker(item: dict[str, Any]) -> dict[str, Any]:
+        return _llm_call_for_item(
             config=config,
             project_id=project_id,
             organization_id=organization_id,
             item=item,
-        ),
+        )
+
+    chunk_started = time.monotonic()
+    results = _run_in_pool(
+        items=dataset_items_slice,
+        worker=worker,
         max_workers=settings.EVAL_FAST_API_CONCURRENCY,
+    )
+    results = _rerun_failed_rows(
+        items=dataset_items_slice,
+        results=results,
+        worker=worker,
+        chunk_started=chunk_started,
     )
 
     raw_output_url = _upload_unit_to_s3(
