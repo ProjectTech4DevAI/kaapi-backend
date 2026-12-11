@@ -27,13 +27,6 @@ CREDENTIALS_CREATE_EXAMPLES: Examples = {
             "credential": {"google-gcp": {"project_id": "kaapi-client-acme"}},
         },
     ),
-    "google_gcp_api_key": (
-        "Google GCP with your own Vertex express API key (bills the key's project)",
-        {
-            "is_active": True,
-            "credential": {"google-gcp": {"api_key": "AQ.xxxxxxxx"}},
-        },
-    ),
     "google_gcp_byo": (
         "Google GCP with your own service account and bucket",
         {

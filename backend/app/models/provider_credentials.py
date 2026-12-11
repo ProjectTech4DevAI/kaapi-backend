@@ -60,29 +60,25 @@ class GoogleCredentials(ProviderCredentialsBase):
 
 
 class GoogleGcpCredentials(ProviderCredentialsBase):
-    """Three auth modes: ``project_id`` alone runs on the platform service
-    account; ``sa_key`` brings your own GCP project; ``api_key`` uses Vertex
-    express mode, billed to the key's own project."""
+    """``sa_key`` brings your own GCP project (``project_id`` defaults to the
+    key's own); ``project_id`` alone runs on the platform service account."""
 
     project_id: str | None = Field(
         default=None,
         description="GCP project ID billed for usage; defaults to sa_key's project",
     )
-    location: str | None = Field(default=None, description="GCP region/location")
+    location: str | None = Field(
+        default=None, description="GCP region/location; defaults to global"
+    )
     sa_key: dict[str, JsonValue] | None = Field(
         default=None, description="Service account key JSON object"
     )
-    api_key: str | None = Field(default=None, description="Vertex express API key")
-    gcs_bucket: str | None = Field(
-        default=None, description="GCS bucket name, needed only for batch jobs"
-    )
+    gcs_bucket: str | None = Field(default=None, description="GCS bucket name")
 
     @model_validator(mode="after")
     def _check_auth_mode(self) -> "GoogleGcpCredentials":
-        if self.api_key and self.sa_key:
-            raise ValueError("provide either api_key or sa_key, not both")
-        if not (self.project_id or self.sa_key or self.api_key):
-            raise ValueError("provide project_id, sa_key or api_key")
+        if not (self.project_id or self.sa_key):
+            raise ValueError("provide sa_key or project_id")
         return self
 
 
