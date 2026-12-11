@@ -3,13 +3,19 @@
 import logging
 from collections.abc import Mapping
 from typing import Literal
+from urllib.parse import urlparse
 
 import sentry_sdk
 
 from app.core.telemetry.constants import (
     ALERT_TYPE,
+    CALLBACK_RESPONSE_STATUS_CODE,
+    SERVER_ADDRESS,
     TENANT_ORG_ID,
     TENANT_PROJECT_ID,
+    WEBHOOK_FIRST_ATTEMPT,
+    WEBHOOK_RESOURCE_TYPE,
+    WEBHOOK_STATUS,
 )
 
 logger = logging.getLogger(__name__)
@@ -34,6 +40,79 @@ def emit_sentry_metric(
         emitter(name=name, value=value, unit=unit, attributes=dict(attributes or {}))
     except Exception:
         logger.debug("[emit_sentry_metric] Failed to emit %s (%s)", name, metric_type)
+
+
+def _webhook_delivery_attrs(
+    *,
+    status: str,
+    first_attempt: bool,
+    resource_type: str | None,
+    url: str,
+    status_code: int | None,
+    organization_id: int | None,
+    project_id: int | None,
+) -> dict[str, str]:
+    attrs: dict[str, str] = {
+        WEBHOOK_STATUS: status,
+        WEBHOOK_FIRST_ATTEMPT: "true" if first_attempt else "false",
+    }
+    if resource_type is not None:
+        attrs[WEBHOOK_RESOURCE_TYPE] = resource_type
+
+    # Host only: the full URL can carry client tokens in its query string.
+    try:
+        hostname = urlparse(url).hostname
+    except ValueError:
+        hostname = None
+    if hostname:
+        attrs[SERVER_ADDRESS] = hostname
+
+    if status_code is not None:
+        attrs[CALLBACK_RESPONSE_STATUS_CODE] = str(status_code)
+    if organization_id is not None:
+        attrs[TENANT_ORG_ID] = str(organization_id)
+    if project_id is not None:
+        attrs[TENANT_PROJECT_ID] = str(project_id)
+    return attrs
+
+
+def record_webhook_delivery(
+    *,
+    status: str,
+    first_attempt: bool,
+    resource_type: str | None,
+    url: str,
+    status_code: int | None,
+    organization_id: int | None,
+    project_id: int | None,
+    duration_ms: float | None = None,
+    retries: int | None = None,
+) -> None:
+    """`duration_ms` and `retries` stay None for REJECTED deliveries, which never
+    reached the network."""
+    attrs = _webhook_delivery_attrs(
+        status=status,
+        first_attempt=first_attempt,
+        resource_type=resource_type,
+        url=url,
+        status_code=status_code,
+        organization_id=organization_id,
+        project_id=project_id,
+    )
+
+    emit_sentry_metric("count", "webhook.delivery.count", 1, attributes=attrs)
+    if duration_ms is not None:
+        emit_sentry_metric(
+            "distribution",
+            "webhook.delivery.duration",
+            duration_ms,
+            unit="millisecond",
+            attributes=attrs,
+        )
+    if retries is not None:
+        emit_sentry_metric(
+            "count", "webhook.delivery.retries", retries, attributes=attrs
+        )
 
 
 def record_stale_pending_jobs(

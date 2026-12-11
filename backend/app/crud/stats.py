@@ -3,7 +3,7 @@ import re
 from sqlalchemy import text
 from sqlmodel import Session
 
-StatValue = str | int | float
+StatValue = str | int | float | None
 StatRow = dict[str, StatValue]
 
 
@@ -75,6 +75,116 @@ JOBS = """
     ORDER BY o.name, p.name, j.job_type
 """
 
+WEBHOOK_SUMMARY = """
+    SELECT
+        COUNT(*) FILTER (WHERE status <> 'REJECTED')                      AS sent,
+        COUNT(*) FILTER (WHERE status = 'REJECTED')                       AS rejected,
+        COUNT(*) FILTER (WHERE status = 'FAILED')                         AS failed,
+        ROUND(
+            100.0 * COUNT(*) FILTER (WHERE status = 'DELIVERED' AND attempt_count = 1)
+            / NULLIF(COUNT(*) FILTER (WHERE status <> 'REJECTED'), 0), 1
+        )::FLOAT AS first_attempt_success_pct,
+        ROUND(
+            100.0 * COUNT(*) FILTER (WHERE status = 'DELIVERED')
+            / NULLIF(COUNT(*) FILTER (WHERE status <> 'REJECTED'), 0), 1
+        )::FLOAT AS eventual_success_pct,
+        ROUND(
+            COALESCE(SUM(attempt_count - 1) FILTER (WHERE status <> 'REJECTED'), 0)::NUMERIC
+            / NULLIF(COUNT(*) FILTER (WHERE status <> 'REJECTED'), 0), 1
+        )::FLOAT AS retry_rate,
+        ROUND(
+            (percentile_cont(0.95) WITHIN GROUP (ORDER BY latency)
+                FILTER (WHERE status = 'DELIVERED' AND attempt_count = 1))::NUMERIC, 1
+        )::FLOAT AS p95_latency_ms,
+        COUNT(*) FILTER (
+            WHERE status = 'DELIVERED' AND attempt_count = 1 AND latency > 3000
+        ) AS slow_over_3s
+    FROM webhook_log
+    WHERE inserted_at >= now() - INTERVAL '24 hours'
+"""
+
+
+WEBHOOK_FAILURES = """
+    SELECT
+        o.name AS organization,
+        p.name AS project,
+        COUNT(*) FILTER (WHERE w.status = 'FAILED') AS failed_24h
+    FROM webhook_log w
+    LEFT JOIN organization o ON w.organization_id = o.id
+    LEFT JOIN project p ON w.project_id = p.id
+    WHERE w.inserted_at >= now() - INTERVAL '24 hours'
+    GROUP BY o.name, p.name
+    HAVING COUNT(*) FILTER (WHERE w.status = 'FAILED') > 0
+    ORDER BY failed_24h DESC
+"""
+
+
+# Never expose a callback URL verbatim: credentials in userinfo (user:pass@) or a token
+# embedded in the path (the norm for real webhook providers, e.g. Discord/Slack hook
+# URLs) must not reach the Discord stats channel. validate_callback_url (app/utils.py)
+# checks scheme/hostname/IP only, so a URL with either would otherwise pass straight
+# through split_part. url_no_secrets strips scheme, userinfo, query, and fragment,
+# leaving only host+path to hash — two URLs differing only in credentials still group
+# as the same endpoint, since the hash never sees the credentials at all.
+_WEBHOOK_LOG_WITH_SAFE_ENDPOINT = r"""
+    SELECT
+        *,
+        regexp_replace(
+            split_part(split_part(url, '?', 1), '#', 1),
+            '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/]*@)?', ''
+        ) AS url_no_secrets
+    FROM webhook_log
+    WHERE inserted_at >= now() - INTERVAL '24 hours'
+"""
+_ENDPOINT_COL = (
+    "split_part(url_no_secrets, '/', 1) || '/' || substr(md5(url_no_secrets), 1, 8)"
+)
+
+WEBHOOK_FAILING_ENDPOINTS = f"""
+    WITH log AS ({_WEBHOOK_LOG_WITH_SAFE_ENDPOINT})
+    SELECT
+        {_ENDPOINT_COL} AS endpoint,
+        COUNT(*) FILTER (WHERE status = 'FAILED') AS failures_24h,
+        (array_agg(status_code ORDER BY inserted_at DESC)
+            FILTER (WHERE status = 'FAILED'))[1] AS last_status_code,
+        to_char(
+            MIN(inserted_at) FILTER (WHERE status = 'FAILED'), 'YYYY-MM-DD HH24:MI'
+        ) AS failing_since
+    FROM log
+    GROUP BY endpoint
+    HAVING COUNT(*) FILTER (WHERE status = 'FAILED') > 5
+    ORDER BY failures_24h DESC
+"""
+
+WEBHOOK_RETRY_RATE_BY_ENDPOINT = f"""
+    WITH log AS ({_WEBHOOK_LOG_WITH_SAFE_ENDPOINT})
+    SELECT
+        {_ENDPOINT_COL} AS endpoint,
+        COUNT(*) AS sent_24h,
+        ROUND(SUM(attempt_count - 1)::NUMERIC / NULLIF(COUNT(*), 0), 1)::FLOAT AS retry_rate
+    FROM log
+    WHERE status <> 'REJECTED'
+    GROUP BY endpoint
+    HAVING COUNT(*) >= 10
+    ORDER BY retry_rate DESC
+    LIMIT 10
+"""
+
+# Single source of truth for the four webhook section titles: used both as the dict
+# keys below and as the set the cron route checks to split them into their own Discord
+# message. A title changed in only one place would silently misroute that section.
+WEBHOOK_SUMMARY_TITLE = "Webhook Summary"
+WEBHOOK_FAILURES_TITLE = "Webhook Failures"
+WEBHOOK_FAILING_ENDPOINTS_TITLE = "Failing Endpoints"
+WEBHOOK_RETRY_RATE_TITLE = "Webhook Retry Rate by Endpoint"
+
+WEBHOOK_SECTION_TITLES = {
+    WEBHOOK_SUMMARY_TITLE,
+    WEBHOOK_FAILURES_TITLE,
+    WEBHOOK_FAILING_ENDPOINTS_TITLE,
+    WEBHOOK_RETRY_RATE_TITLE,
+}
+
 _SIMPLE_COUNT = """
     SELECT
         o.name AS organization,
@@ -116,6 +226,10 @@ def get_daily_stats(*, session: Session) -> dict[str, list[StatRow]]:
         "LLM Tokens": _rows(session, LLM_TOKENS),
         "LLM Modality": _rows(session, LLM_MODALITY),
         "Jobs by Type": _rows(session, JOBS),
+        WEBHOOK_SUMMARY_TITLE: _rows(session, WEBHOOK_SUMMARY),
+        WEBHOOK_FAILURES_TITLE: _rows(session, WEBHOOK_FAILURES),
+        WEBHOOK_FAILING_ENDPOINTS_TITLE: _rows(session, WEBHOOK_FAILING_ENDPOINTS),
+        WEBHOOK_RETRY_RATE_TITLE: _rows(session, WEBHOOK_RETRY_RATE_BY_ENDPOINT),
     }
     for label, table in SIMPLE_COUNT_TABLES.items():
         stats[label] = _rows(session, _simple_count_sql(table))
