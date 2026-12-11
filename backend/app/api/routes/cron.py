@@ -161,7 +161,10 @@ def daily_stats_cron_job(session: SessionDep) -> dict[str, list[StatRow]]:
         other_stats = {
             k: v for k, v in stats.items() if k not in WEBHOOK_SECTION_TITLES
         }
-        post_to_discord(format_sections(other_stats))
+        post_to_discord(
+            format_sections(other_stats),
+            mention_role_id=settings.KAAPI_DEVS_DISCORD_ROLE_ID,
+        )
         if webhook_stats:
             post_to_discord(
                 format_sections(webhook_stats),

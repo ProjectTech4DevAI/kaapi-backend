@@ -301,6 +301,44 @@ def test_post_to_discord_sets_title_description_and_border_color():
     assert embed["fields"] == [{"name": "LLM Calls", "value": "```\nx\n```"}]
 
 
+def test_post_to_discord_mentions_role_and_restricts_the_mention():
+    posted_payloads: list[dict] = []
+
+    def fake_post(url, json, timeout):
+        posted_payloads.append(json)
+        return MagicMock()
+
+    with patch.object(
+        stats_mod.settings, "DISCORD_STATS_WEBHOOK_URL", "https://x/hook"
+    ), patch("app.services.stats.requests.post", side_effect=fake_post):
+        post_to_discord(
+            [{"name": "Webhook Summary", "value": "```\nx\n```"}],
+            mention_role_id="1494714953519861770",
+        )
+
+    assert len(posted_payloads) == 1
+    payload = posted_payloads[0]
+    assert payload["content"] == "<@&1494714953519861770>"
+    # Restricted to just this role — never lets the mention fall back to @everyone/@here.
+    assert payload["allowed_mentions"] == {"roles": ["1494714953519861770"]}
+
+
+def test_post_to_discord_omits_content_when_no_role_given():
+    posted_payloads: list[dict] = []
+
+    def fake_post(url, json, timeout):
+        posted_payloads.append(json)
+        return MagicMock()
+
+    with patch.object(
+        stats_mod.settings, "DISCORD_STATS_WEBHOOK_URL", "https://x/hook"
+    ), patch("app.services.stats.requests.post", side_effect=fake_post):
+        post_to_discord([{"name": "LLM Calls", "value": "```\nx\n```"}])
+
+    assert "content" not in posted_payloads[0]
+    assert "allowed_mentions" not in posted_payloads[0]
+
+
 def test_post_to_discord_default_date_uses_ist():
     posted: list[dict] = []
 
@@ -319,27 +357,22 @@ def test_post_to_discord_default_date_uses_ist():
     )
 
 
-def test_post_to_discord_splits_fields_across_embeds_under_size_limit():
+def test_post_to_discord_sends_one_message_per_section():
     posted: list[dict] = []
 
     def fake_post(url, json, timeout):
         posted.append(json["embeds"][0])
         return MagicMock()
 
-    big_fields = [{"name": f"Section {i}", "value": "x" * 2000} for i in range(4)]
+    fields = [{"name": f"Section {i}", "value": f"```\n{i}\n```"} for i in range(4)]
     with patch.object(
         stats_mod.settings, "DISCORD_STATS_WEBHOOK_URL", "https://x/hook"
     ), patch("app.services.stats.requests.post", side_effect=fake_post):
-        post_to_discord(big_fields)
+        post_to_discord(fields)
 
-    assert len(posted) >= 2  # split into multiple embeds/messages
-    for embed in posted:
-        size = (
-            len(embed["title"])
-            + len(embed["description"])
-            + sum(len(f["name"]) + len(f["value"]) for f in embed["fields"])
-        )
-        assert size <= stats_mod.DISCORD_EMBED_TOTAL_TEXT_LIMIT
+    assert len(posted) == 4  # one Discord message per section, not batched together
+    for i, embed in enumerate(posted):
+        assert embed["fields"] == [fields[i]]
 
 
 def test_post_to_discord_swallows_request_exception():

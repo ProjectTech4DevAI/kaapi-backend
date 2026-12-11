@@ -10,13 +10,9 @@ from app.crud.stats import WEBHOOK_SUMMARY_TITLE, StatRow, StatValue
 
 logger = logging.getLogger(__name__)
 
-DISCORD_EMBED_TOTAL_TEXT_LIMIT = (
-    5900  # Discord caps all embed text in a message at 6000 chars.
-)
 DISCORD_EMBED_FIELD_VALUE_LIMIT = (
     1000  # Discord caps a single field value at 1024 chars.
 )
-DISCORD_EMBED_FIELD_COUNT_LIMIT = 25  # Discord embed field cap.
 DISCORD_EMBED_BORDER_COLOR = 0x3B82F6  # Blue left-border accent on the Discord embed.
 COLUMN_LABELS = {"24h": "Last 24hrs", "7d": "Last 7 days"}
 # Stats report date must match the cron's Asia/Kolkata schedule, not server-local time.
@@ -390,6 +386,7 @@ def post_to_discord(
     today: date | None = None,
     description: str = "Daily platform feature stats",
     footer: str | None = None,
+    mention_role_id: str | None = None,
 ) -> None:
     url = settings.DISCORD_STATS_WEBHOOK_URL
     if not url:
@@ -398,19 +395,17 @@ def post_to_discord(
     stat_date = today or datetime.now(STATS_TIMEZONE).date()
     # Avoid strftime's platform-specific no-leading-zero flag ("%-d" / "%#d").
     title = f"Date: {stat_date.day} {stat_date.strftime('%B')} {stat_date.year}"
+    # Mention the role once per post, on its first message only — repeating it on
+    # every section's message would be spammy.
+    pending_mention = mention_role_id
 
-    embed = _new_embed(title, description, footer)
+    # One section (LLM Calls, LLM Modality, Evaluation Runs, ...) per Discord message —
+    # batching them into a shared embed made each one cramped and hard to scan.
     for field in fields:
-        field_cost = len(field["name"]) + len(field["value"])
-        if embed["fields"] and (
-            len(embed["fields"]) >= DISCORD_EMBED_FIELD_COUNT_LIMIT
-            or _embed_size(embed) + field_cost > DISCORD_EMBED_TOTAL_TEXT_LIMIT
-        ):
-            _post(str(url), embed)
-            embed = _new_embed(title, description, footer)
+        embed = _new_embed(title, description, footer)
         embed["fields"].append(field)
-    if embed["fields"]:
-        _post(str(url), embed)
+        _post(str(url), embed, mention_role_id=pending_mention)
+        pending_mention = None
 
 
 def _new_embed(title: str, description: str, footer: str | None = None) -> DiscordEmbed:
@@ -423,23 +418,20 @@ def _new_embed(title: str, description: str, footer: str | None = None) -> Disco
     }
 
 
-def _embed_size(embed: DiscordEmbed) -> int:
-    return (
-        len(embed["title"])
-        + len(embed["description"])
-        + len(embed["footer"].get("text", ""))
-        + sum(len(f["name"]) + len(f["value"]) for f in embed["fields"])
-    )
-
-
-def _post(url: str, embed: DiscordEmbed) -> None:
+def _post(url: str, embed: DiscordEmbed, *, mention_role_id: str | None = None) -> None:
     # Discord's embed schema requires "text" whenever "footer" is present at all,
     # so an unset footer must be dropped rather than sent as {}.
     payload_embed: dict = dict(embed)
     if not payload_embed["footer"]:
         del payload_embed["footer"]
+    payload: dict = {"embeds": [payload_embed]}
+    if mention_role_id:
+        payload["content"] = f"<@&{mention_role_id}>"
+        # A role mention in plain message content pings silently unless the role
+        # is explicitly allowed — restrict to just this role, never @everyone/@here.
+        payload["allowed_mentions"] = {"roles": [mention_role_id]}
     try:
-        response = requests.post(url, json={"embeds": [payload_embed]}, timeout=5)
+        response = requests.post(url, json=payload, timeout=5)
         response.raise_for_status()
     except requests.RequestException as e:
         # Log only the exception type — the message can contain the webhook URL.
