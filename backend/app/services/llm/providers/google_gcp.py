@@ -37,12 +37,12 @@ from app.models.llm.constants import (
     CompletionType,
 )
 from app.models.llm.response import AudioContent, AudioOutput
+from app.models.provider_credentials import GoogleGcpCredentials
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_MS = 60_000
-DEFAULT_VERTEX_LOCATION = "global"
 SUPPORTED_AUDIO_MIMES = {
     "audio/wav",
     "audio/mp3",
@@ -90,7 +90,9 @@ def resolve_gcp_credentials(credentials: dict[str, Any]) -> ResolvedGcpCredentia
     return ResolvedGcpCredentials(
         sa_info=sa_info,
         project_id=credentials.get("project_id") or sa_info.get("project_id"),
-        location=credentials.get("location") or DEFAULT_VERTEX_LOCATION,
+        # Rows saved before the model default existed have no location.
+        location=credentials.get("location")
+        or GoogleGcpCredentials.model_fields["location"].default,
         gcs_bucket=credentials.get("gcs_bucket") or None,
     )
 

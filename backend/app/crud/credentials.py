@@ -201,7 +201,9 @@ def update_creds_for_org(
         }
 
     try:
-        parse_provider_credentials(provider, merged_credential_data)
+        merged_credential_data = parse_provider_credentials(
+            provider, merged_credential_data
+        ).model_dump(exclude_none=True)
     except ValueError as e:
         logger.warning(
             f"[update_creds_for_org] Validation error | organization_id: {org_id}, project_id: {project_id}, provider: {provider}, error: {str(e)}"

@@ -67,9 +67,7 @@ class GoogleGcpCredentials(ProviderCredentialsBase):
         default=None,
         description="GCP project ID billed for usage; defaults to sa_key's project",
     )
-    location: str | None = Field(
-        default=None, description="GCP region/location; defaults to global"
-    )
+    location: str = Field(default="global", description="GCP region/location")
     gcs_bucket: str | None = Field(
         default=None, description="GCS bucket for STT audio staging and batch jobs"
     )

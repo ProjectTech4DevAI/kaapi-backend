@@ -34,6 +34,7 @@ def test_parse_gcp_credentials_accepts_sa_key_without_project_id():
     creds = parse_provider_credentials("google-gcp", {"sa_key": _SA_KEY})
     assert isinstance(creds, GoogleGcpCredentials)
     assert creds.project_id is None
+    assert creds.location == "global"
 
 
 def test_parse_gcp_credentials_rejects_empty_sa_key():
