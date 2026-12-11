@@ -149,6 +149,127 @@ def test_format_sections_does_not_truncate_long_model_names():
     assert "89,271" in value  # thousands separator applied
 
 
+def test_format_sections_renders_endpoint_rows_as_vertical_cards():
+    stats = {
+        "Webhook Retry Rate by Endpoint": [
+            {"endpoint": "hooks.example.com/abc123", "sent_24h": 10, "retry_rate": 0.5},
+        ],
+        "Failing Endpoints": [
+            {
+                "endpoint": "bad.example.com/def456",
+                "failures_24h": 6,
+                "last_status_code": None,
+                "failing_since": "2026-12-10 16:57",
+            },
+        ],
+    }
+    fields = format_sections(stats)
+
+    retry_value = next(
+        f for f in fields if f["name"] == "Webhook Retry Rate by Endpoint"
+    )["value"]
+    assert "**hooks.example.com/abc123**" in retry_value
+    assert "avg retries / delivery" in retry_value  # FULL_COLUMN_LABELS override
+    assert "0.5" in retry_value
+    assert retry_value.count("```") == 2  # one card, no leftover table fence
+
+    failing_value = next(f for f in fields if f["name"] == "Failing Endpoints")["value"]
+    assert "**bad.example.com/def456**" in failing_value
+    assert "last_status_code" in failing_value
+    assert "—" in failing_value  # None status code renders as a dash, not "None"
+    assert "2026-12-10 16:57" in failing_value  # string value, not thousands-separated
+
+
+def test_webhook_summary_needs_a_look_requires_sent_rows():
+    """An empty 24h window (sent=0) must not flag anything — there's nothing to flag."""
+    stats = {
+        "Webhook Summary": [
+            {
+                "sent": 0,
+                "rejected": 0,
+                "failed": 0,
+                "first_attempt_success_pct": None,
+                "eventual_success_pct": None,
+                "retry_rate": None,
+                "p95_latency_ms": None,
+                "slow_over_3s": 0,
+            }
+        ],
+    }
+    fields = format_sections(stats)
+    assert not any(f["name"] == "Needs a look" for f in fields)
+
+
+def test_webhook_summary_flags_slow_deliveries():
+    stats = {
+        "Webhook Summary": [
+            {
+                "sent": 100,
+                "rejected": 0,
+                "failed": 0,
+                "first_attempt_success_pct": 100.0,
+                "eventual_success_pct": 100.0,
+                "retry_rate": 0.0,
+                "p95_latency_ms": 4000.0,
+                "slow_over_3s": 7,
+            }
+        ],
+    }
+    fields = format_sections(stats)
+    needs_a_look = next(f for f in fields if f["name"] == "Needs a look")
+    assert "🟡 7 deliveries took longer than 3s" in needs_a_look["value"]
+
+
+def test_llm_calls_flags_skips_rows_with_non_numeric_counts():
+    """Defensive guard: a malformed row (missing/non-numeric calls_24h or calls_7d)
+    must be skipped rather than crashing the whole digest."""
+    stats = {
+        "LLM Calls": [
+            {
+                "organization": "Acme",
+                "project": "Bad",
+                "calls_24h": None,
+                "calls_7d": 70,
+            },
+            {"organization": "Acme", "project": "Good", "calls_24h": 2, "calls_7d": 70},
+        ],
+    }
+    fields = format_sections(stats)
+    needs_a_look = next(f for f in fields if f["name"] == "Needs a look")
+    assert "Bad" not in needs_a_look["value"]
+    assert "Good" in needs_a_look["value"]
+
+
+def test_vs_avg_renders_dash_and_stays_uncolored_when_week_total_is_zero():
+    stats = {
+        "LLM Calls": [
+            {"organization": "Acme", "project": "New", "calls_24h": 5, "calls_7d": 0},
+        ],
+    }
+    value = format_sections(stats)[0]["value"]
+    assert "—" in value
+    # the dash must not be wrapped in an ANSI color code (neither up nor down)
+    dash_line = next(line for line in value.splitlines() if "New" in line)
+    assert "\x1b[" not in dash_line
+
+
+def test_truncate_field_value_actually_truncates_long_tables():
+    stats = {
+        "LLM Calls": [
+            {
+                "organization": "Acme",
+                "project": f"project-{i:03d}",
+                "calls_24h": i,
+                "calls_7d": i * 7,
+            }
+            for i in range(1, 60)  # enough rows to exceed the 1000-char field limit
+        ],
+    }
+    value = format_sections(stats)[0]["value"]
+    assert len(value) <= stats_mod.DISCORD_EMBED_FIELD_VALUE_LIMIT + len("\n…\n```")
+    assert "…" in value
+
+
 def test_post_to_discord_noop_when_webhook_unset():
     with patch.object(stats_mod.settings, "DISCORD_STATS_WEBHOOK_URL", None), patch(
         "app.services.stats.requests.post"

@@ -111,6 +111,20 @@ class TestRecordWebhookDelivery:
             not in _counts(fake)["webhook.delivery.count"]["attributes"]
         )
 
+    def test_malformed_ipv6_url_raises_value_error_and_omits_server_address(
+        self,
+    ) -> None:
+        """urlparse(...).hostname raises ValueError (not just None) for an
+        unterminated IPv6 bracket; that's a distinct failure mode from a plain
+        unparseable string and must be caught, not propagated."""
+        fake = _active_sentry()
+        _record_webhook(fake, url="https://[::1")
+
+        assert (
+            "server.address"
+            not in _counts(fake)["webhook.delivery.count"]["attributes"]
+        )
+
 
 class TestRecordStalePendingJobs:
     def test_table_level_metrics(self) -> None:

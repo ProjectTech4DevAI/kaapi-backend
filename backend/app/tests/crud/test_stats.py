@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock
 
+import pytest
 from sqlalchemy import delete
 from sqlmodel import Session
 
@@ -9,6 +10,7 @@ from app.crud.stats import (
     WEBHOOK_RETRY_RATE_BY_ENDPOINT,
     WEBHOOK_SUMMARY,
     _rows,
+    _simple_count_sql,
     get_daily_stats,
 )
 from app.models.webhook_log import WebhookDeliveryStatusEnum, WebhookLog
@@ -43,6 +45,14 @@ def test_get_daily_stats_runs_every_section_and_maps_rows():
     assert set(stats) == EXPECTED_SECTIONS
     assert execute.call_count == len(EXPECTED_SECTIONS)  # one query per section
     assert stats["LLM Calls"] == [row]  # _rows unpacks each mapping into a dict
+
+
+def test_simple_count_sql_rejects_unsafe_table_identifiers():
+    """SIMPLE_COUNT_TABLES is hardcoded today, so this never fires in practice —
+    but it's the only thing standing between a future caller and raw SQL
+    injection via string formatting, so it must actually raise."""
+    with pytest.raises(ValueError, match="unsafe table identifier"):
+        _simple_count_sql("evaluation_run; DROP TABLE webhook_log;--")
 
 
 def _isolate_webhook_log(db: Session) -> None:
