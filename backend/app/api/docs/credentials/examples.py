@@ -20,6 +20,26 @@ CREDENTIALS_CREATE_EXAMPLES: Examples = {
             },
         },
     ),
+    "google_gcp": (
+        "Google GCP with your service account and bucket (project_id and location optional)",
+        {
+            "is_active": True,
+            "credential": {
+                "google-gcp": {
+                    "project_id": "acme-gcp-project",
+                    "location": "us-central1",
+                    "gcs_bucket": "acme-kaapi-bucket",
+                    "sa_key": {
+                        "type": "service_account",
+                        "project_id": "acme-gcp-project",
+                        "private_key_id": "xxxxxxxx",
+                        "private_key": "-----BEGIN PRIVATE KEY-----\nxxxxxxxx\n-----END PRIVATE KEY-----\n",
+                        "client_email": "kaapi@acme-gcp-project.iam.gserviceaccount.com",
+                    },
+                }
+            },
+        },
+    ),
 }
 
 CREDENTIALS_UPDATE_EXAMPLES: Examples = {

@@ -2,7 +2,7 @@ import base64
 import json
 import logging
 import uuid
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 from google import genai
@@ -18,7 +18,6 @@ from app.core.audio_utils import (
     strip_wav_header,
 )
 from app.core.cloud.storage import build_gcp_sa_credentials, upload_audio_to_gcs
-from app.core.config import settings
 from app.models.llm import (
     ImageContent,
     LLMCallResponse,
@@ -38,12 +37,12 @@ from app.models.llm.constants import (
     CompletionType,
 )
 from app.models.llm.response import AudioContent, AudioOutput
+from app.models.provider_credentials import GoogleGcpCredentials
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_MS = 60_000
-DEFAULT_VERTEX_LOCATION = "global"
 SUPPORTED_AUDIO_MIMES = {
     "audio/wav",
     "audio/mp3",
@@ -56,10 +55,8 @@ SUPPORTED_AUDIO_MIMES = {
 
 
 def _parse_sa_info(value: Any) -> dict | None:
-    """Accept the SA key as a dict (credential row) or a JSON string (env /
-    secret manager). Unparseable values count as absent instead of raising, so a
-    bad key degrades to the next auth option rather than failing client creation.
-    """
+    """Accept the SA key as a dict, or a JSON string from rows saved before
+    ``sa_key`` was typed as an object. Returns None if it is neither."""
     if isinstance(value, dict):
         return value or None
     if isinstance(value, str) and value.strip().startswith("{"):
@@ -68,6 +65,36 @@ def _parse_sa_info(value: Any) -> dict | None:
         except json.JSONDecodeError as e:
             logger.warning(f"[_parse_sa_info] SA key is not valid JSON | error={e}")
     return None
+
+
+class ResolvedGcpCredentials(NamedTuple):
+    sa_info: dict
+    project_id: str | None
+    location: str
+    gcs_bucket: str | None
+
+
+def resolve_gcp_credentials(credentials: dict[str, Any]) -> ResolvedGcpCredentials:
+    """Read a project's ``google-gcp`` row. There is no platform fallback: the
+    row's ``sa_key`` authenticates and its own project is billed."""
+    sa_info = _parse_sa_info(credentials.get("sa_key"))
+    if not sa_info:
+        logger.warning(
+            "[resolve_gcp_credentials] sa_key is missing or not a service-account "
+            "JSON object"
+        )
+        raise ValueError(
+            "[KAAPI] google-gcp credentials need sa_key as a service-account JSON "
+            "object (code: 400)"
+        )
+    return ResolvedGcpCredentials(
+        sa_info=sa_info,
+        project_id=credentials.get("project_id") or sa_info.get("project_id"),
+        # Rows saved before the model default existed have no location.
+        location=credentials.get("location")
+        or GoogleGcpCredentials.model_fields["location"].default,
+        gcs_bucket=credentials.get("gcs_bucket") or None,
+    )
 
 
 class GoogleGCPClient:
@@ -99,65 +126,39 @@ class GoogleGCPProvider(BaseProvider):
 
     @staticmethod
     def create_client(credentials: dict[str, Any]) -> Any:
-        # Each field falls back to platform settings on its own, so a BYOK row
-        # only needs the fields it wants to override.
-        credentials = credentials or {}
-        api_key = credentials.get("api_key") or settings.GCP_VERTEX_API_KEY
-        sa_info = _parse_sa_info(credentials.get("sa_key")) or _parse_sa_info(
-            settings.GCP_SA_KEY
-        )
-        project_id = (
-            credentials.get("project_id")
-            or settings.GCP_PROJECT_ID
-            or (sa_info or {}).get("project_id")
-        )
-        location = (
-            credentials.get("location")
-            or settings.GCP_VERTEX_LOCATION
-            or DEFAULT_VERTEX_LOCATION
-        )
-        gcs_bucket = credentials.get("gcs_bucket") or settings.GCS_AUDIO_BUCKET
+        resolved = resolve_gcp_credentials(credentials)
+        sa_info, project_id = resolved.sa_info, resolved.project_id
+        location, gcs_bucket = resolved.location, resolved.gcs_bucket
 
-        sa_credentials = None
-        if sa_info:
-            try:
-                sa_credentials = build_gcp_sa_credentials(sa_info)
-            except (ValueError, KeyError) as e:
-                logger.warning(
-                    f"[create_client] google-gcp SA key is malformed, falling "
-                    f"back to API key | error={e}"
-                )
-                sa_info = None
-
-        http_options = genai_types.HttpOptions(
-            timeout=REQUEST_TIMEOUT_MS,
-            retry_options=genai_types.HttpRetryOptions(attempts=3),
-        )
-        # The SDK rejects credentials + api_key together. Prefer the SA since STT
-        # needs it for GCS anyway; otherwise use the API key (Vertex express mode).
-        if sa_credentials and project_id:
-            auth_mode = "service_account"
-            genai_client = genai.Client(
-                vertexai=True,
-                project=project_id,
-                location=location,
-                credentials=sa_credentials,
-                http_options=http_options,
-            )
-        elif api_key:
-            auth_mode = "api_key"
-            genai_client = genai.Client(
-                vertexai=True, api_key=api_key, http_options=http_options
-            )
-        else:
+        if not project_id:
+            logger.warning("[create_client] google-gcp project_id missing")
             raise ValueError(
-                "Google GCP credentials missing: provide sa_key (with project_id) "
-                "or api_key, on the project credentials or in platform settings."
+                "[KAAPI] Google GCP credentials missing project_id: set it, or use "
+                "an sa_key that carries one (code: 400)"
             )
+        try:
+            sa_credentials = build_gcp_sa_credentials(sa_info)
+        except (ValueError, KeyError) as e:
+            logger.warning(
+                f"[create_client] google-gcp sa_key is malformed | error={e}"
+            )
+            raise ValueError(
+                f"[KAAPI] Google GCP sa_key is malformed: {e} (code: 400)"
+            ) from e
+
+        genai_client = genai.Client(
+            vertexai=True,
+            project=project_id,
+            location=location,
+            credentials=sa_credentials,
+            http_options=genai_types.HttpOptions(
+                timeout=REQUEST_TIMEOUT_MS,
+                retry_options=genai_types.HttpRetryOptions(attempts=3),
+            ),
+        )
 
         logger.info(
             f"[create_client] google-gcp creds | "
-            f"source={'byok' if credentials else 'platform'}, auth={auth_mode}, "
             f"project_id={project_id}, location={location}"
         )
         return GoogleGCPClient(
@@ -311,9 +312,8 @@ class GoogleGCPProvider(BaseProvider):
         # Vertex reads audio from GCS by gs:// URI, which bypasses the inline size cap.
         if not self.client.sa_info or not self.client.gcs_bucket:
             error_message = (
-                "[KAAPI] Google GCP STT staging failed: the ``google-gcp`` "
-                "sa_key or gcs_bucket is not configured on this project's "
-                "credentials or in platform settings, so audio cannot be "
+                "[KAAPI] Google GCP STT staging failed: gcs_bucket is not set on "
+                "this project's ``google-gcp`` credentials, so audio cannot be "
                 "uploaded to GCS for transcription."
             )
             logger.warning(

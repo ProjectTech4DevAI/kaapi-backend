@@ -16,8 +16,6 @@ GCS_URI_SCHEME = "gs"
 
 
 class GCSClient:
-    # default_bucket carried for parity with the credential row; signing derives
-    # the bucket from each URI.
     def __init__(self, storage_client: gcs.Client, default_bucket: str | None):
         self.storage_client = storage_client
         self.default_bucket = default_bucket
@@ -35,28 +33,22 @@ class GCSBucketProvider(BaseBucketProvider):
     @staticmethod
     def create_client(credentials: dict[str, Any]) -> GCSClient:
         """Build a signing-capable GCS client from the given credentials."""
-        credentials = credentials or {}
-        sa_info = credentials.get("sa_key")
-        gcs_bucket = credentials.get("gcs_bucket")
+        # Lazy: keeps the bucket registry importable without the LLM stack.
+        from app.services.llm.providers.google_gcp import resolve_gcp_credentials
 
-        if not sa_info:
-            raise ValueError(
-                "GCS bucket provider requires a service-account key (sa_key) in "
-                "the credentials to sign URLs."
-            )
+        resolved = resolve_gcp_credentials(credentials)
+        gcs_bucket = resolved.gcs_bucket
         if not gcs_bucket:
             raise ValueError(
-                "GCS bucket provider requires a gcs_bucket in the credentials."
+                "GCS bucket provider requires a gcs_bucket on the credentials."
             )
 
         logger.info(
             f"[GCSBucketProvider.create_client] gcs creds | bucket={gcs_bucket}"
         )
 
-        creds = build_gcp_sa_credentials(sa_info)
-        storage_client = gcs.Client(
-            project=sa_info.get("project_id"), credentials=creds
-        )
+        creds = build_gcp_sa_credentials(resolved.sa_info)
+        storage_client = gcs.Client(project=resolved.project_id, credentials=creds)
         return GCSClient(storage_client=storage_client, default_bucket=gcs_bucket)
 
     @staticmethod
@@ -77,7 +69,6 @@ class GCSBucketProvider(BaseBucketProvider):
             )
         expires_in = min(expires_in, self.MAX_SIGNED_URL_EXPIRY)
         bucket_name, key = self._parse_gcs_uri(uri)
-
         try:
             blob = self.client.storage_client.bucket(bucket_name).blob(key)
             signed_url = blob.generate_signed_url(
