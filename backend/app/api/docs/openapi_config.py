@@ -84,10 +84,6 @@ TAG_DESCRIPTIONS: dict[str, str] = {
     "Model Evaluation": (
         "Evaluate fine-tuned models for a document and find the best-performing one."
     ),
-    "OpenAI Conversations": (
-        "Read and delete stored OpenAI Responses conversations, looked up by id, "
-        "response id or ancestor response id."
-    ),
     "Assistants": (
         "[**Deprecated**] OpenAI Assistant creation and management. This "
         "feature will be removed in a future version."
@@ -171,7 +167,6 @@ tag_groups = [
             "Assessment (Experimental)",
             "Fine Tuning",
             "Model Evaluation",
-            "OpenAI Conversations",
             "Assistants",
             "Threads",
         ],
