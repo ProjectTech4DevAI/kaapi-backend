@@ -364,9 +364,6 @@ GROUPS: tuple[ValidatorGroup, ...] = (
         (
             "content_safety",
             "uli_slur_match",
-            "profanity_free",
-            "nsfw_text",
-            "llamaguard_7b",
             "gender_assumption_bias",
         ),
     ),
@@ -417,10 +414,6 @@ _NEEDS_OPENAI_KEY = (
     "Needs an OpenAI key on the guardrails service. Without one the validator "
     "fails the request with an explicit error rather than passing silently."
 )
-_NO_PARTIAL_FIX = (
-    "There is no partial repair: with `on_fail_action: fix` a failure returns "
-    "an empty `safe_text`, and `metadata.reason` names this validator."
-)
 
 VALIDATOR_TYPES: tuple[ValidatorType, ...] = (
     ValidatorType(
@@ -441,16 +434,6 @@ VALIDATOR_TYPES: tuple[ValidatorType, ...] = (
                 {"type": "string", "enum": _SEVERITY_LEVELS, "default": "all"},
                 "Lowest severity to act on. `all` catches everything.",
             ),
-        ),
-    ),
-    ValidatorType(
-        type="profanity_free",
-        summary="Flags profanity anywhere in the text.",
-        runs_on="input and output",
-        notes=(
-            _NO_PARTIAL_FIX,
-            "English-only model: common Hinglish (`kaise ho`) can score as "
-            "profane. For Hindi/Hinglish users prefer `content_safety`.",
         ),
     ),
     ValidatorType(
@@ -579,74 +562,6 @@ VALIDATOR_TYPES: tuple[ValidatorType, ...] = (
                 },
                 "Which domains to check. `all` enables every category.",
             ),
-        ),
-    ),
-    ValidatorType(
-        type="nsfw_text",
-        summary="Classifies sexual/explicit content with a local model.",
-        runs_on="input and output",
-        config=(
-            ConfigKey(
-                "threshold",
-                {"type": "number", "default": 0.8},
-                "Probability above which text counts as NSFW.",
-            ),
-            ConfigKey(
-                "validation_method",
-                {"type": "string", "default": "sentence"},
-                (
-                    "`sentence` scores each sentence and fails if any one "
-                    "crosses the threshold; `full` scores the message as a "
-                    "whole, which is faster on short messages."
-                ),
-            ),
-            ConfigKey(
-                "device",
-                {"type": "string", "default": "cpu"},
-                "`cpu` or `cuda`.",
-            ),
-            ConfigKey(
-                "model_name",
-                {"type": "string", "default": "michellejieli/NSFW_text_classifier"},
-                (
-                    "HuggingFace classifier. It must emit an `NSFW` label — a "
-                    "model that labels its classes differently never fails, "
-                    "whatever it scores."
-                ),
-            ),
-        ),
-        notes=(
-            _NO_PARTIAL_FIX,
-            "Runs a transformer locally: budget roughly 200–500 ms per "
-            "request on CPU. The default model is English-focused.",
-        ),
-    ),
-    ValidatorType(
-        type="llamaguard_7b",
-        summary=(
-            "Classifies text as safe or unsafe against LlamaGuard's policy "
-            "set (violence and hate, sexual content, criminal planning, "
-            "weapons, drugs, self-harm)."
-        ),
-        runs_on="input and output",
-        config=(
-            ConfigKey(
-                "policies",
-                {"type": "array", "items": {"type": "string"}, "default": None},
-                (
-                    "Subset to enforce, from `no_violence_hate`, "
-                    "`no_sexual_content`, `no_criminal_planning`, "
-                    "`no_guns_and_illegal_weapons`, `no_illegal_drugs`, "
-                    "`no_encourage_self_harm`. Omit for all of them."
-                ),
-            ),
-        ),
-        notes=(
-            "Runs remotely on the Guardrails Hub, so the guardrails service "
-            "must have remote inferencing enabled.",
-            _NO_PARTIAL_FIX,
-            "Expect false positives on news, clinical and legal text, which "
-            "discuss these topics without endorsing them.",
         ),
     ),
     ValidatorType(
