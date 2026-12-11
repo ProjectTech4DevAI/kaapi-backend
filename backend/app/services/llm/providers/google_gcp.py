@@ -18,7 +18,6 @@ from app.core.audio_utils import (
     strip_wav_header,
 )
 from app.core.cloud.storage import build_gcp_sa_credentials, upload_audio_to_gcs
-from app.core.config import settings
 from app.models.llm import (
     ImageContent,
     LLMCallResponse,
@@ -56,10 +55,8 @@ SUPPORTED_AUDIO_MIMES = {
 
 
 def _parse_sa_info(value: Any) -> dict | None:
-    """Accept the SA key as a dict (credential row) or a JSON string (env /
-    secret manager). Unparseable values count as absent instead of raising, so a
-    bad key degrades to the next auth option rather than failing client creation.
-    """
+    """Accept the SA key as a dict, or a JSON string from rows saved before
+    ``sa_key`` was typed as an object. Returns None if it is neither."""
     if isinstance(value, dict):
         return value or None
     if isinstance(value, str) and value.strip().startswith("{"):
@@ -71,62 +68,30 @@ def _parse_sa_info(value: Any) -> dict | None:
 
 
 class ResolvedGcpCredentials(NamedTuple):
-    sa_info: dict | None
+    sa_info: dict
     project_id: str | None
     location: str
     gcs_bucket: str | None
-    is_byo: bool
 
 
-def resolve_gcp_credentials(
-    credentials: dict[str, Any] | None,
-) -> ResolvedGcpCredentials:
-    """Merge a project's ``google-gcp`` row with platform settings.
-
-    Default onboarding stores only ``project_id``: the shared platform SA
-    authenticates and Vertex bills the NGO's own project. A row with its own
-    ``sa_key`` (BYO infra) never mixes with the platform SA, project or bucket,
-    else a BYO key could bill Kaapi's project or vice versa.
-    """
-    credentials = credentials or {}
-    # Presence, not parseability, decides BYO: a broken BYO key must fail
-    # loudly rather than silently run on the platform SA.
-    is_byo = credentials.get("sa_key") is not None
-
-    if is_byo:
-        sa_info = _parse_sa_info(credentials["sa_key"])
-        if not sa_info:
-            logger.warning(
-                "[resolve_gcp_credentials] BYO sa_key is not a service-account "
-                "JSON object"
-            )
-            raise ValueError(
-                "[KAAPI] google-gcp sa_key must be a service-account JSON object "
-                "(code: 400)"
-            )
-        project_id = credentials.get("project_id") or sa_info.get("project_id")
-        gcs_bucket = credentials.get("gcs_bucket")
-        location = credentials.get("location") or DEFAULT_VERTEX_LOCATION
-    else:
-        sa_info = _parse_sa_info(settings.GCP_SA_KEY)
-        project_id = (
-            credentials.get("project_id")
-            or settings.GCP_PROJECT_ID
-            or (sa_info or {}).get("project_id")
+def resolve_gcp_credentials(credentials: dict[str, Any]) -> ResolvedGcpCredentials:
+    """Read a project's ``google-gcp`` row. There is no platform fallback: the
+    row's ``sa_key`` authenticates and its own project is billed."""
+    sa_info = _parse_sa_info(credentials.get("sa_key"))
+    if not sa_info:
+        logger.warning(
+            "[resolve_gcp_credentials] sa_key is missing or not a service-account "
+            "JSON object"
         )
-        gcs_bucket = credentials.get("gcs_bucket") or settings.GCS_AUDIO_BUCKET
-        location = (
-            credentials.get("location")
-            or settings.GCP_VERTEX_LOCATION
-            or DEFAULT_VERTEX_LOCATION
+        raise ValueError(
+            "[KAAPI] google-gcp credentials need sa_key as a service-account JSON "
+            "object (code: 400)"
         )
-
     return ResolvedGcpCredentials(
         sa_info=sa_info,
-        project_id=project_id,
-        location=location,
-        gcs_bucket=gcs_bucket or None,
-        is_byo=is_byo,
+        project_id=credentials.get("project_id") or sa_info.get("project_id"),
+        location=credentials.get("location") or DEFAULT_VERTEX_LOCATION,
+        gcs_bucket=credentials.get("gcs_bucket") or None,
     )
 
 
@@ -163,15 +128,11 @@ class GoogleGCPProvider(BaseProvider):
         sa_info, project_id = resolved.sa_info, resolved.project_id
         location, gcs_bucket = resolved.location, resolved.gcs_bucket
 
-        if not sa_info or not project_id:
-            logger.warning(
-                f"[create_client] google-gcp credentials missing | "
-                f"has_sa={bool(sa_info)}, project_id={project_id}"
-            )
+        if not project_id:
+            logger.warning("[create_client] google-gcp project_id missing")
             raise ValueError(
-                "[KAAPI] Google GCP credentials missing: provide project_id "
-                "(platform service account) or sa_key, on the project credentials "
-                "or in platform settings (code: 400)"
+                "[KAAPI] Google GCP credentials missing project_id: set it, or use "
+                "an sa_key that carries one (code: 400)"
             )
         try:
             sa_credentials = build_gcp_sa_credentials(sa_info)
@@ -196,7 +157,6 @@ class GoogleGCPProvider(BaseProvider):
 
         logger.info(
             f"[create_client] google-gcp creds | "
-            f"source={'byok' if resolved.is_byo else 'platform'}, "
             f"project_id={project_id}, location={location}"
         )
         return GoogleGCPClient(
@@ -350,9 +310,8 @@ class GoogleGCPProvider(BaseProvider):
         # Vertex reads audio from GCS by gs:// URI, which bypasses the inline size cap.
         if not self.client.sa_info or not self.client.gcs_bucket:
             error_message = (
-                "[KAAPI] Google GCP STT staging failed: the ``google-gcp`` "
-                "sa_key or gcs_bucket is not configured on this project's "
-                "credentials or in platform settings, so audio cannot be "
+                "[KAAPI] Google GCP STT staging failed: gcs_bucket is not set on "
+                "this project's ``google-gcp`` credentials, so audio cannot be "
                 "uploaded to GCS for transcription."
             )
             logger.warning(

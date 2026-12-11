@@ -20,15 +20,8 @@ CREDENTIALS_CREATE_EXAMPLES: Examples = {
             },
         },
     ),
-    "google_gcp_platform": (
-        "Google GCP on the platform service account (bills this GCP project)",
-        {
-            "is_active": True,
-            "credential": {"google-gcp": {"project_id": "kaapi-client-acme"}},
-        },
-    ),
-    "google_gcp_byo": (
-        "Google GCP with your own service account and bucket",
+    "google_gcp": (
+        "Google GCP with your service account and bucket (project_id and location optional)",
         {
             "is_active": True,
             "credential": {

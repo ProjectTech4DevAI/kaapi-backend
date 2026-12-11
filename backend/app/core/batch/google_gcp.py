@@ -77,14 +77,13 @@ class GoogleGCPBatchProvider(BatchProvider):
 
         parse_provider_credentials(Provider.GOOGLE_GCP, credentials)
         resolved = resolve_gcp_credentials(credentials)
-        if not resolved.sa_info or not resolved.gcs_bucket:
+        if not resolved.gcs_bucket:
             logger.warning(
-                f"[from_credentials] Vertex batch credentials incomplete | "
-                f"has_sa={bool(resolved.sa_info)}, gcs_bucket={resolved.gcs_bucket}"
+                "[from_credentials] Vertex batch credentials lack gcs_bucket"
             )
             raise ValueError(
-                "[KAAPI] Vertex batch needs sa_key and gcs_bucket, on the project "
-                "credentials or in platform settings (code: 400)"
+                "[KAAPI] Vertex batch needs gcs_bucket on the google-gcp "
+                "credentials (code: 400)"
             )
 
         creds = build_gcp_sa_credentials(resolved.sa_info)

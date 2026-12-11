@@ -41,8 +41,8 @@ single source of truth:
 - `GoogleGcpCredentials.sa_key` is `dict[str, JsonValue]`, so a stringified
   JSON key is rejected at create/update. Rows saved before this as a string
   must be re-saved as an object.
-- `GoogleGcpCredentials.project_id` is optional (a BYO `sa_key` supplies its
-  own); a validator requires `sa_key` or `project_id`.
+- `GoogleGcpCredentials.sa_key` is required; `project_id` is optional and
+  defaults to the key's own.
 - Responses (`CredsPublic.credential`, `GET /credentials/provider/{provider}`)
   are masked, so they are typed `CredentialPayload` (`dict[str, JsonValue]`)
   rather than a provider model.

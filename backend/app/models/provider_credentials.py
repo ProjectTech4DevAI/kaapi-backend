@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class Provider(str, Enum):
@@ -60,9 +60,9 @@ class GoogleCredentials(ProviderCredentialsBase):
 
 
 class GoogleGcpCredentials(ProviderCredentialsBase):
-    """``sa_key`` brings your own GCP project (``project_id`` defaults to the
-    key's own); ``project_id`` alone runs on the platform service account."""
-
+    sa_key: dict[str, JsonValue] = Field(
+        min_length=1, description="Service account key JSON object"
+    )
     project_id: str | None = Field(
         default=None,
         description="GCP project ID billed for usage; defaults to sa_key's project",
@@ -70,16 +70,9 @@ class GoogleGcpCredentials(ProviderCredentialsBase):
     location: str | None = Field(
         default=None, description="GCP region/location; defaults to global"
     )
-    sa_key: dict[str, JsonValue] | None = Field(
-        default=None, description="Service account key JSON object"
+    gcs_bucket: str | None = Field(
+        default=None, description="GCS bucket for STT audio staging and batch jobs"
     )
-    gcs_bucket: str | None = Field(default=None, description="GCS bucket name")
-
-    @model_validator(mode="after")
-    def _check_auth_mode(self) -> "GoogleGcpCredentials":
-        if not (self.project_id or self.sa_key):
-            raise ValueError("provide sa_key or project_id")
-        return self
 
 
 class WebhookSecretCredentials(ProviderCredentialsBase):

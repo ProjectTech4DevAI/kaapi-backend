@@ -30,21 +30,20 @@ def test_parse_provider_credentials_missing_fields():
     assert "api_key" in str(exc_info.value)
 
 
-def test_parse_gcp_credentials_accepts_project_id_only():
-    creds = parse_provider_credentials("google-gcp", {"project_id": "ngo-proj"})
-    assert isinstance(creds, GoogleGcpCredentials)
-    assert creds.project_id == "ngo-proj"
-    assert creds.sa_key is None
-
-
 def test_parse_gcp_credentials_accepts_sa_key_without_project_id():
     creds = parse_provider_credentials("google-gcp", {"sa_key": _SA_KEY})
+    assert isinstance(creds, GoogleGcpCredentials)
     assert creds.project_id is None
 
 
-def test_parse_gcp_credentials_requires_sa_key_or_project_id():
-    with pytest.raises(ValueError, match="provide sa_key or project_id"):
-        parse_provider_credentials("google-gcp", {"location": "us-central1"})
+def test_parse_gcp_credentials_rejects_empty_sa_key():
+    with pytest.raises(ValueError, match="sa_key"):
+        parse_provider_credentials("google-gcp", {"sa_key": {}})
+
+
+def test_parse_gcp_credentials_requires_sa_key():
+    with pytest.raises(ValueError, match="Missing required fields.*sa_key"):
+        parse_provider_credentials("google-gcp", {"project_id": "ngo-proj"})
 
 
 def test_parse_gcp_credentials_accepts_sa_key_object():

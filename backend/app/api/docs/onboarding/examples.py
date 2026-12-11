@@ -16,7 +16,18 @@ ONBOARDING_CREATE_EXAMPLES: Examples = {
             "user_name": "Jane Doe",
             "credentials": [
                 {"openai": {"api_key": "sk-proj-xxxxxxxx"}},
-                {"google-gcp": {"project_id": "kaapi-client-acme"}},
+                {
+                    "google-gcp": {
+                        "gcs_bucket": "acme-kaapi-bucket",
+                        "sa_key": {
+                            "type": "service_account",
+                            "project_id": "acme-gcp-project",
+                            "private_key_id": "xxxxxxxx",
+                            "private_key": "-----BEGIN PRIVATE KEY-----\nxxxxxxxx\n-----END PRIVATE KEY-----\n",
+                            "client_email": "kaapi@acme-gcp-project.iam.gserviceaccount.com",
+                        },
+                    }
+                },
             ],
         },
     ),

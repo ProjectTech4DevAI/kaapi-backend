@@ -16,18 +16,9 @@ GCS_URI_SCHEME = "gs"
 
 
 class GCSClient:
-    # Signing derives the bucket from each URI. On the shared platform SA it is
-    # confined to default_bucket, else any tenant could sign any object that SA
-    # can read; a BYO SA may sign anything its own key can read.
-    def __init__(
-        self,
-        storage_client: gcs.Client,
-        default_bucket: str | None,
-        restrict_to_default_bucket: bool = False,
-    ):
+    def __init__(self, storage_client: gcs.Client, default_bucket: str | None):
         self.storage_client = storage_client
         self.default_bucket = default_bucket
-        self.restrict_to_default_bucket = restrict_to_default_bucket
 
 
 class GCSBucketProvider(BaseBucketProvider):
@@ -46,30 +37,19 @@ class GCSBucketProvider(BaseBucketProvider):
         from app.services.llm.providers.google_gcp import resolve_gcp_credentials
 
         resolved = resolve_gcp_credentials(credentials)
-        sa_info, gcs_bucket = resolved.sa_info, resolved.gcs_bucket
-
-        if not sa_info:
-            raise ValueError(
-                "GCS bucket provider requires a service-account key (sa_key), on "
-                "the credentials or in platform settings, to sign URLs."
-            )
+        gcs_bucket = resolved.gcs_bucket
         if not gcs_bucket:
             raise ValueError(
-                "GCS bucket provider requires a gcs_bucket, on the credentials "
-                "or in platform settings."
+                "GCS bucket provider requires a gcs_bucket on the credentials."
             )
 
         logger.info(
             f"[GCSBucketProvider.create_client] gcs creds | bucket={gcs_bucket}"
         )
 
-        creds = build_gcp_sa_credentials(sa_info)
+        creds = build_gcp_sa_credentials(resolved.sa_info)
         storage_client = gcs.Client(project=resolved.project_id, credentials=creds)
-        return GCSClient(
-            storage_client=storage_client,
-            default_bucket=gcs_bucket,
-            restrict_to_default_bucket=not resolved.is_byo,
-        )
+        return GCSClient(storage_client=storage_client, default_bucket=gcs_bucket)
 
     @staticmethod
     def _parse_gcs_uri(uri: str) -> tuple[str, str]:
@@ -89,19 +69,6 @@ class GCSBucketProvider(BaseBucketProvider):
             )
         expires_in = min(expires_in, self.MAX_SIGNED_URL_EXPIRY)
         bucket_name, key = self._parse_gcs_uri(uri)
-        if (
-            self.client.restrict_to_default_bucket
-            and bucket_name != self.client.default_bucket
-        ):
-            logger.warning(
-                f"[GCSBucketProvider.get_signed_url] Refused bucket outside the "
-                f"platform bucket | bucket={bucket_name}"
-            )
-            raise ValueError(
-                f"[KAAPI] Cannot sign '{uri}': only gs://{self.client.default_bucket} "
-                f"is allowed without your own sa_key (code: 403)"
-            )
-
         try:
             blob = self.client.storage_client.bucket(bucket_name).blob(key)
             signed_url = blob.generate_signed_url(
