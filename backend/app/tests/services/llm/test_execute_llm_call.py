@@ -24,11 +24,12 @@ from app.models.llm.request import (
     ConfigBlob,
     LLMCallConfig,
     LlmCall,
+    PromptTemplate,
     build_kaapi_completion_config,
 )
 from app.services.llm.chain.types import BlockResult
 from app.services.llm.jobs import execute_llm_call
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import get_project
 
 pytestmark = pytest.mark.usefixtures("no_retry_backoff")
@@ -50,7 +51,7 @@ PROXY_COMPLETION = {
 KAAPI_KB_COMPLETION = {
     "type": "text",
     "provider": "openai",
-    "params": {"model": "gpt-4o", "knowledge_base_ids": ["vs_abc123"]},
+    "params": {"model": OPENAI_DEFAULT_MODEL, "knowledge_base_ids": ["vs_abc123"]},
 }
 PROXY_PAYLOAD = {
     "id": "resp_abc",
@@ -299,6 +300,29 @@ class TestRecordCallTrue:
         finished.assert_called_once()
 
 
+class TestEmptyTextInput:
+    @pytest.mark.parametrize("text", ["", "   "])
+    def test_blank_text_without_template_is_rejected(
+        self, db: Session, provider, text: str
+    ):
+        result = call(db, build_blob(TEXT_COMPLETION), text=text)
+
+        assert result.error == "Text input must not be empty."
+        provider.execute.assert_not_called()
+
+    def test_blank_text_with_template_reaches_provider(
+        self, db: Session, provider, provider_response
+    ):
+        provider.execute.return_value = (provider_response, None)
+        blob = build_blob(TEXT_COMPLETION)
+        blob.prompt_template = PromptTemplate(template="Say hello.{{input}}")
+
+        result = call(db, blob, text="")
+
+        assert result.error is None
+        assert provider.execute.call_args.kwargs["resolved_input"] == "Say hello."
+
+
 class TestGuardrailOutcome:
     def test_input_hard_block(self, db: Session, provider):
         with guardrails_http({"success": False, "error": "Unsafe content detected"}):
@@ -503,7 +527,7 @@ class TestReplyLanguage:
                 completion=build_kaapi_completion_config(
                     provider="openai",
                     type="text",
-                    params={"model": "gpt-4o", "instructions": "Be brief."},
+                    params={"model": OPENAI_DEFAULT_MODEL, "instructions": "Be brief."},
                 )
             ),
         )

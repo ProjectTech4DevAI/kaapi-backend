@@ -10,6 +10,7 @@ import redis
 import sentry_sdk
 from asgi_correlation_id import correlation_id
 from fastapi import HTTPException
+from google.auth import exceptions as google_auth_errors
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.instrumentation.utils import suppress_instrumentation
@@ -20,7 +21,11 @@ from app.celery.utils import start_duplicate_detection
 from app.core.config import settings
 from app.core.db import engine
 from app.core.telemetry import suppress_http_instrumentation
-from app.core.telemetry.constants import TENANT_ORG_ID, TENANT_PROJECT_ID
+from app.core.telemetry.constants import (
+    DUPLICATE_DETECTION_ASSESSMENT_ID,
+    TENANT_ORG_ID,
+    TENANT_PROJECT_ID,
+)
 from app.crud.assessment import api
 from app.crud.assessment import duplicate_detection as crud
 from app.crud.config import ConfigVersionCrud
@@ -41,10 +46,11 @@ from app.models.config.config import ConfigTag
 from app.models.provider_credentials import Provider
 from app.models.webhook_log import WebhookResourceTypeEnum
 from app.services.assessment.duplicate_detection.detector import (
+    INTERNAL_ERROR,
     DuplicateDetector,
     step_context,
 )
-from app.utils import send_callback, validate_callback_url
+from app.utils import create_callback_session, send_callback, validate_callback_url
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -65,6 +71,10 @@ _ERROR_CODE = re.compile(r"\(code: ([^)]+)\)")
 _credentials: dict[tuple[int, int, str], tuple[datetime, dict[str, Any]]] = {}
 # Each detector with the credential it was built from, so a rotated SA key gets a new client.
 _detectors: dict[tuple[int, int], tuple[dict[str, Any] | None, DuplicateDetector]] = {}
+
+
+# One keep-alive session per worker process, so callback TLS is set up once per host, not per job.
+_callbacks = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
 
 
 def _cached_credential(
@@ -236,7 +246,7 @@ def submit(
         )
 
         trace.get_current_span().set_attribute(
-            "duplicate_detection.assessment_id", str(assessment.id)
+            DUPLICATE_DETECTION_ASSESSMENT_ID, str(assessment.id)
         )
 
     try:
@@ -300,7 +310,7 @@ def _store(
     else:
         status = AssessmentStatus.COMPLETED_WITH_ERRORS
 
-    span.set_attribute("duplicate_detection.assessment_id", str(assessment.id))
+    span.set_attribute(DUPLICATE_DETECTION_ASSESSMENT_ID, str(assessment.id))
     span.set_attribute("duplicate_detection.status", status)
     span.set_attribute(TENANT_ORG_ID, str(assessment.organization_id))
     span.set_attribute(TENANT_PROJECT_ID, str(assessment.project_id))
@@ -324,6 +334,14 @@ def _store(
     )
 
     return status
+
+
+def _tag_job(assessment: Assessment) -> None:
+    """Tag the task's Sentry scope with the job id and tenant, so a client's job id finds its error events."""
+    # Celery runs each task in its own isolation scope, so these tags do not leak into the next job.
+    sentry_sdk.set_tag(DUPLICATE_DETECTION_ASSESSMENT_ID, str(assessment.id))
+    sentry_sdk.set_tag(TENANT_ORG_ID, str(assessment.organization_id))
+    sentry_sdk.set_tag(TENANT_PROJECT_ID, str(assessment.project_id))
 
 
 def _report_detection_errors(
@@ -401,6 +419,7 @@ def _deliver(
                 request_metadata=(
                     client_metadata if isinstance(client_metadata, dict) else None
                 ),
+                session=_callbacks,
             )
 
     finally:
@@ -414,7 +433,8 @@ def _deliver(
 
 def run_duplicate_detection(*, assessment_id: UUID) -> None:
     """Run a claimed job: one session, no connection held during the provider calls."""
-    with suppress_instrumentation(), Session(engine) as session:
+    # No expiry on commit: the claimed rows are this worker's alone, so reloading them before _store is wasted queries.
+    with suppress_instrumentation(), Session(engine, expire_on_commit=False) as session:
         # Only one worker can move the job out of PENDING, so a redelivered task never runs it twice.
         assessment = crud.claim_assessment(
             session=session,
@@ -424,6 +444,8 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
 
         if assessment is None:
             return
+
+        _tag_job(assessment)
 
         request = assessment.input
         organization_id = assessment.organization_id
@@ -457,32 +479,42 @@ def run_duplicate_detection(*, assessment_id: UUID) -> None:
             # Ends the read transaction so the connection is free during the provider calls.
             session.commit()
 
-            detector = _detector_for(
-                org_id=organization_id, project_id=project_id, credentials=credentials
-            )
+            # A missing or malformed key is the project's setup, so the client is told what to fix.
+            try:
+                detector = _detector_for(
+                    org_id=organization_id,
+                    project_id=project_id,
+                    credentials=credentials,
+                )
+            except (ValueError, google_auth_errors.GoogleAuthError) as exc:
+                error = (
+                    f"[GOOGLE_GCP] Google GCP credentials are missing or invalid "
+                    f"(code: {type(exc).__name__}): {exc}"
+                )
+                result = DuplicateDetectionResult(
+                    errors=DetectionErrors(strict=error, lenient=error)
+                )
+            else:
+                result = detector.detect(
+                    assessment_id=assessment_id,
+                    query=request["query"],
+                    strict=blobs[DetectionLevel.STRICT],
+                    lenient=blobs[DetectionLevel.LENIENT],
+                )
 
-            result = detector.detect(
-                query=request["query"],
-                strict=blobs[DetectionLevel.STRICT],
-                lenient=blobs[DetectionLevel.LENIENT],
-            )
             _report_detection_errors(assessment=assessment, errors=result.errors)
 
         # Any failure still becomes a stored FAILED result and a webhook, so the caller is never left waiting.
         except Exception as exc:
-            error = (
-                f"[KAAPI] Duplicate detection could not run "
-                f"(code: {type(exc).__name__}): {exc}. Contact Kaapi."
-            )
-
             logger.error(
-                f"[run_duplicate_detection] {error} | assessment_id: {assessment_id}",
+                f"[run_duplicate_detection] Internal error | {type(exc).__name__}: "
+                f"{exc} | assessment_id: {assessment_id}",
                 exc_info=True,
             )
 
             session.rollback()
             result = DuplicateDetectionResult(
-                errors=DetectionErrors(strict=error, lenient=error)
+                errors=DetectionErrors(strict=INTERNAL_ERROR, lenient=INTERNAL_ERROR)
             )
 
         status = _store(
@@ -513,6 +545,8 @@ def fail_interrupted(*, assessment_id: UUID) -> None:
 
         if assessment is None:
             return
+
+        _tag_job(assessment)
 
         logger.error(
             f"[fail_interrupted] Duplicate detection worker stopped before finishing; "

@@ -65,6 +65,7 @@ from app.tests.utils.llm import text_llm_call_response
 from app.tests.utils.test_data import (
     create_test_config,
     create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
 )
 from app.tests.utils.utils import random_lower_string
 
@@ -91,7 +92,7 @@ def _make_text_config(
     instructions: str | None = None,
     prompt_template: str | None = None,
 ) -> Config:
-    params: dict[str, Any] = {"model": "gpt-4o-fast-eval-test", "temperature": 0.7}
+    params: dict[str, Any] = {"model": OPENAI_DEFAULT_MODEL, "temperature": 0.7}
     if instructions is not None:
         params["instructions"] = instructions
     blob = ConfigBlob(
@@ -252,7 +253,7 @@ def _seed_chunk(
         provider="openai",
         job_type=JOB_TYPE_EVALUATION_FAST_CHUNK,
         config={
-            "model": "gpt-4o",
+            "model": OPENAI_DEFAULT_MODEL,
             CHUNK_CONFIG_RUN_ID: eval_run.id,
             CHUNK_CONFIG_INDEX: 0,
         },
@@ -320,7 +321,8 @@ def _run_pipeline(
 
     ctx = [
         patch(
-            "app.crud.evaluations.fast.resolve_model_from_config", return_value="gpt-4o"
+            "app.crud.evaluations.fast.resolve_model_from_config",
+            return_value=OPENAI_DEFAULT_MODEL,
         ),
         patch(
             "app.crud.evaluations.fast.save_score", side_effect=_persist_score_into(db)

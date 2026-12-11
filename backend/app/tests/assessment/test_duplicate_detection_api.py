@@ -1,12 +1,15 @@
 """Tests for the duplicate-detection endpoint, its job runner and its detector."""
 
+import threading
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
 import redis
+import requests
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
@@ -23,8 +26,9 @@ from app.models.assessment import (
 from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
 from app.tests.utils.auth import TestAuthContext
-from app.tests.utils.test_data import create_test_config
+from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import random_lower_string
+from app.utils import _post_callback, create_callback_session
 
 URL = f"{settings.API_V1_STR}/assessments/duplicates"
 SERVICE = "app.services.assessment.duplicate_detection.service"
@@ -202,7 +206,9 @@ class TestSubmitRoute:
                 "max_num_results",
             ),
             (
-                _blob_dict(schema=STRICT_SCHEMA, provider="openai", model="gpt-4o"),
+                _blob_dict(
+                    schema=STRICT_SCHEMA, provider="openai", model=OPENAI_DEFAULT_MODEL
+                ),
                 "google-gcp",
             ),
             (
@@ -498,12 +504,19 @@ def worker(db: Session):
     sent: list[dict] = []
     _FakeDetector.outcome = None
 
-    def _capture(url, payload, webhook_secret=None, **_log_kwargs):
-        sent.append({"url": url, "payload": payload, "secret": webhook_secret})
+    def _capture(url, payload, webhook_secret=None, **log_kwargs):
+        sent.append(
+            {
+                "url": url,
+                "payload": payload,
+                "secret": webhook_secret,
+                "session": log_kwargs.get("session"),
+            }
+        )
         return True
 
     with (
-        patch.object(service, "Session", lambda _engine: _SessionCtx(db)),
+        patch.object(service, "Session", lambda _engine, **_kwargs: _SessionCtx(db)),
         patch.object(service, "DuplicateDetector", _FakeDetector),
         patch.object(service, "send_callback", side_effect=_capture),
     ):
@@ -547,6 +560,7 @@ class TestRunJob:
 
         [webhook] = worker.sent
         assert webhook["url"] == CALLBACK
+        assert webhook["session"] is worker.service._callbacks
         payload = webhook["payload"]
         assert payload["success"] is True
         assert payload["data"]["id"] == str(job_id)
@@ -591,6 +605,29 @@ class TestRunJob:
         assert db.get(Assessment, job_id).status == AssessmentStatus.FAILED
         assert worker.sent[0]["payload"]["success"] is False
 
+    def test_missing_credentials_tell_the_client_what_to_fix(
+        self, db: Session, user_api_key, worker
+    ) -> None:
+        job_id = _seed_job(db, user_api_key, AssessmentStatus.PENDING)
+
+        with patch.object(
+            worker.service,
+            "_detector_for",
+            side_effect=ValueError("Google GCP credentials missing"),
+        ):
+            worker.service.run_duplicate_detection(assessment_id=job_id)
+
+        assert db.get(Assessment, job_id).status == AssessmentStatus.FAILED
+        errors = worker.sent[0]["payload"]["data"]["errors"]
+        assert (
+            errors["strict"]
+            == errors["lenient"]
+            == (
+                "[GOOGLE_GCP] Google GCP credentials are missing or invalid "
+                "(code: ValueError): Google GCP credentials missing"
+            )
+        )
+
     def test_unexpected_error_fails_both_levels_and_is_delivered(
         self, db: Session, user_api_key, worker
     ) -> None:
@@ -601,8 +638,8 @@ class TestRunJob:
 
         assert db.get(Assessment, job_id).status == AssessmentStatus.FAILED
         errors = worker.sent[0]["payload"]["data"]["errors"]
-        assert errors["strict"] == errors["lenient"]
-        assert "could not run (code: KeyError)" in errors["strict"]
+        assert errors["strict"] == errors["lenient"] == worker.service.INTERNAL_ERROR
+        assert "knowledge_base_ids" not in errors["strict"]
 
     @pytest.mark.parametrize(
         "status",
@@ -701,7 +738,9 @@ def detector():
         patch(f"{DETECTOR}.build_gcp_sa_credentials"),
         patch(f"{DETECTOR}.AuthorizedSession") as http,
     ):
-        built = DuplicateDetector(SimpleNamespace(sa_info={}, genai=None))
+        built = DuplicateDetector(
+            SimpleNamespace(sa_info={"type": "service_account"}, genai=None)
+        )
         built.http = http.return_value
         yield built
 
@@ -718,7 +757,7 @@ def _answer(detector, text: str | None, error: str | None = None) -> None:
             ),
         )
     )
-    detector.execute = lambda **_: (response, error)
+    detector._call_model = lambda *_: (response, error)
 
 
 def _level_blob(schema: dict) -> AssessmentConfigBlob:
@@ -734,7 +773,7 @@ class TestSearch:
         )
 
         found, error = detector.search(
-            ["projects/p/locations/asia-south1/ragCorpora/1"], "q", 5
+            ["projects/p/locations/asia-south1/ragCorpora/1"], "q", 5, uuid4()
         )
 
         assert error is None
@@ -744,15 +783,164 @@ class TestSearch:
             in detector.http.post.call_args.args[0]
         )
 
-    def test_a_failed_search_is_reported_not_raised(self, detector) -> None:
-        import requests
-
+    def test_unreachable_vertex_is_a_kaapi_error(self, detector) -> None:
         detector.http.post.side_effect = requests.ConnectionError("down")
 
-        found, error = detector.search(["projects/p/locations/l/ragCorpora/1"], "q", 5)
+        found, error = detector.search(
+            ["projects/p/locations/l/ragCorpora/1"], "q", 5, uuid4()
+        )
 
         assert found == []
-        assert error.startswith("[VERTEX] Corpus search failed")
+        assert error.startswith(
+            "[KAAPI] Kaapi could not reach Vertex corpus search (code: ConnectionError)"
+        )
+        assert "down" not in error
+
+    def test_unreachable_token_endpoint_is_a_kaapi_error(self, detector) -> None:
+        from google.auth.exceptions import TransportError
+
+        detector.http.post.side_effect = TransportError("proxy refused")
+
+        _, error = detector.search(
+            ["projects/p/locations/l/ragCorpora/1"], "q", 5, uuid4()
+        )
+
+        assert error.startswith(
+            "[KAAPI] Kaapi could not reach Vertex corpus search (code: TransportError)"
+        )
+        assert "proxy refused" not in error
+
+    def test_service_account_auth_failure_is_a_vertex_error(self, detector) -> None:
+        from google.auth.exceptions import RefreshError
+
+        detector.http.post.side_effect = RefreshError("invalid_grant")
+
+        _, error = detector.search(
+            ["projects/p/locations/l/ragCorpora/1"], "q", 5, uuid4()
+        )
+
+        assert (
+            error == "[VERTEX] Corpus search failed (code: RefreshError): invalid_grant"
+        )
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            (
+                '{"error": {"status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded"}}',
+                "(code: 429): RESOURCE_EXHAUSTED: Quota exceeded",
+            ),
+            (
+                "<!DOCTYPE html><title>Error 404</title>",
+                "(code: 429): Too Many Requests",
+            ),
+        ],
+    )
+    def test_vertex_error_reaches_the_client_unchanged(
+        self, detector, body: str, expected: str
+    ) -> None:
+        response = requests.Response()
+        response.status_code = 429
+        response._content = body.encode()
+        response.reason = "Too Many Requests"
+        detector.http.post.return_value = response
+
+        found, error = detector.search(
+            ["projects/p/locations/l/ragCorpora/1"], "q", 5, uuid4()
+        )
+
+        assert found == []
+        assert error == f"[VERTEX] Corpus search failed {expected}"
+
+
+class TestCallModel:
+    def _call(self, detector, exc: Exception) -> tuple[object, str | None]:
+        def _raise(**_):
+            raise exc
+
+        detector._execute_text = _raise
+        return detector._call_model({}, "prompt", "google-gcp", uuid4())
+
+    def test_returns_the_model_response(self, detector) -> None:
+        detector._execute_text = lambda **_: ("response", None)
+
+        assert detector._call_model({}, "p", "google-gcp", uuid4()) == (
+            "response",
+            None,
+        )
+
+    @pytest.mark.parametrize(
+        ("code", "body", "expected"),
+        [
+            (
+                429,
+                {
+                    "error": {
+                        "message": "Quota exceeded",
+                        "status": "RESOURCE_EXHAUSTED",
+                    }
+                },
+                "(code: 429): RESOURCE_EXHAUSTED: Quota exceeded",
+            ),
+            (500, {"message": "boom"}, "(code: 500): boom"),
+        ],
+    )
+    def test_google_error_reaches_the_client_unchanged(
+        self, detector, code: int, body: dict, expected: str
+    ) -> None:
+        from google.genai import errors as genai_errors
+
+        response, error = self._call(detector, genai_errors.APIError(code, body))
+
+        assert response is None
+        assert error == f"[GOOGLE_GCP] Gemini call failed {expected}"
+
+    def test_unreachable_gemini_is_a_kaapi_error(self, detector) -> None:
+        import httpx
+
+        _, error = self._call(detector, httpx.ConnectError("connection refused"))
+
+        assert error.startswith(
+            "[KAAPI] Kaapi could not reach Gemini (code: ConnectError)"
+        )
+        assert "connection refused" not in error
+
+    def test_unreachable_token_endpoint_is_a_kaapi_error(self, detector) -> None:
+        from google.auth.exceptions import TransportError
+
+        _, error = self._call(detector, TransportError("proxy refused"))
+
+        assert error.startswith(
+            "[KAAPI] Kaapi could not reach Gemini (code: TransportError)"
+        )
+        assert "proxy refused" not in error
+
+    def test_service_account_auth_failure_is_a_google_error(self, detector) -> None:
+        from google.auth.exceptions import RefreshError
+
+        _, error = self._call(detector, RefreshError("invalid_grant"))
+
+        assert (
+            error
+            == "[GOOGLE_GCP] Gemini call failed (code: RefreshError): invalid_grant"
+        )
+
+    def test_needs_a_service_account_key(self) -> None:
+        from app.services.assessment.duplicate_detection.detector import (
+            DuplicateDetector,
+        )
+
+        with pytest.raises(ValueError, match="sa_key"):
+            DuplicateDetector(SimpleNamespace(sa_info=None, genai=None))
+
+    def test_kaapi_bug_hides_its_details(self, detector) -> None:
+        from app.services.assessment.duplicate_detection.detector import INTERNAL_ERROR
+
+        response, error = self._call(detector, KeyError("output_schema"))
+
+        assert response is None
+        assert error == INTERNAL_ERROR
+        assert "output_schema" not in error
 
 
 class TestCheckStrict:
@@ -769,7 +957,9 @@ class TestCheckStrict:
             detector, '{"difference": "none", "is_duplicate": true, "citation": "C2"}'
         )
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "rain alarm")
+        verdict, error = detector.check_strict(
+            _level_blob(STRICT_SCHEMA), "rain alarm", uuid4()
+        )
 
         assert error is None
         assert verdict.model_dump() == {
@@ -783,7 +973,7 @@ class TestCheckStrict:
             detector, '{"difference": "x", "is_duplicate": false, "citation": "C1"}'
         )
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert error is None
         assert verdict.model_dump() == {"is_duplicate": False, "citation": None}
@@ -792,7 +982,7 @@ class TestCheckStrict:
         self._with_candidates(detector, "CID: 1\nTitle: Fan")
         _answer(detector, '{"difference": "x", "is_duplicate": true, "citation": "C9"}')
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert verdict is None
         assert "strict check did not match the expected shape" in error
@@ -801,9 +991,9 @@ class TestCheckStrict:
         self, detector
     ) -> None:
         self._with_candidates(detector)
-        detector.execute = lambda **_: pytest.fail("the model must not be called")
+        detector._call_model = lambda *_: pytest.fail("the model must not be called")
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert (verdict.is_duplicate, error) == (False, None)
 
@@ -811,18 +1001,18 @@ class TestCheckStrict:
         import requests
 
         detector.http.post.side_effect = requests.Timeout("slow")
-        detector.execute = lambda **_: pytest.fail("the model must not be called")
+        detector._call_model = lambda *_: pytest.fail("the model must not be called")
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert verdict is None
-        assert error.startswith("[VERTEX]")
+        assert error.startswith("[KAAPI] Kaapi could not reach Vertex corpus search")
 
     def test_a_model_failure_is_the_level_error(self, detector) -> None:
         self._with_candidates(detector, "CID: 1\nTitle: Fan")
         _answer(detector, None, error="[GOOGLE_GCP] Resource not found (code: 404)")
 
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
+        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q", uuid4())
 
         assert verdict is None
         assert error == "[GOOGLE_GCP] Resource not found (code: 404)"
@@ -843,7 +1033,9 @@ class TestCheckLenient:
             ' {"score": 2, "citation": "C1"}]}',
         )
 
-        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
+        matches, error = detector.check_lenient(
+            _level_blob(LENIENT_SCHEMA), "q", uuid4()
+        )
 
         assert error is None
         assert [m.model_dump() for m in matches] == [
@@ -855,7 +1047,9 @@ class TestCheckLenient:
         detector.http.post.return_value = _search_response(("gs://b/1", "CID: 1"))
         _answer(detector, '{"matches": [{"score": 9, "citation": "C1"}]}')
 
-        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
+        matches, error = detector.check_lenient(
+            _level_blob(LENIENT_SCHEMA), "q", uuid4()
+        )
 
         assert matches is None
         assert "lenient check did not match the expected shape" in error
@@ -865,13 +1059,14 @@ class TestDetect:
     def test_runs_both_levels_and_keeps_their_errors_apart(self, detector) -> None:
         from app.models.assessment.duplicate_detection import StrictVerdict
 
-        detector.check_strict = lambda blob, query: (
+        detector.check_strict = lambda *_: (
             StrictVerdict(is_duplicate=False),
             None,
         )
-        detector.check_lenient = lambda blob, query: (None, "lenient broke")
+        detector.check_lenient = lambda *_: (None, "lenient broke")
 
         result = detector.detect(
+            assessment_id=uuid4(),
             query="q",
             strict=_level_blob(STRICT_SCHEMA),
             lenient=_level_blob(LENIENT_SCHEMA),
@@ -883,42 +1078,6 @@ class TestDetect:
             "strict": None,
             "lenient": "lenient broke",
         }
-
-
-class TestMockProviderCalls:
-    @pytest.fixture(autouse=True)
-    def mocked(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(settings, "DEDUP_MOCK_PROVIDER_CALLS", True)
-        with patch(f"{DETECTOR}.time.sleep") as sleep:
-            yield sleep
-
-    def test_search_returns_mock_entries_without_calling_vertex(self, detector) -> None:
-        found, error = detector.search(["projects/p/locations/l/ragCorpora/1"], "q", 2)
-
-        assert (found, error) == (["Mock corpus entry 1", "Mock corpus entry 2"], None)
-        detector.http.post.assert_not_called()
-
-    def test_strict_cites_the_first_mock_entry_without_calling_the_model(
-        self, detector, mocked
-    ) -> None:
-        detector.execute = lambda **_: pytest.fail("the model must not be called")
-
-        verdict, error = detector.check_strict(_level_blob(STRICT_SCHEMA), "q")
-
-        assert error is None
-        assert verdict.model_dump() == {
-            "is_duplicate": True,
-            "citation": "Mock corpus entry 1",
-        }
-        mocked.assert_called_once()
-
-    def test_lenient_scores_the_first_mock_entry_highest(self, detector) -> None:
-        matches, error = detector.check_lenient(_level_blob(LENIENT_SCHEMA), "q")
-
-        assert error is None
-        assert [match.model_dump() for match in matches] == [
-            {"score": 5, "citation": "Mock corpus entry 1"}
-        ]
 
 
 class TestCredentialCache:
@@ -1036,3 +1195,75 @@ class TestConfigBlobCache:
         assert blob == api.get_config_blob(
             session=db, execution=strict_run, project_id=user_api_key.project_id
         )
+
+
+@pytest.fixture
+def receiver():
+    """Local keep-alive HTTP server: /client-a sets a cookie; every request's Cookie header and client port is recorded."""
+    seen: list[dict] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append(
+                {
+                    "path": self.path,
+                    "cookie": self.headers.get("Cookie"),
+                    "port": self.client_address[1],
+                }
+            )
+            self.send_response(200)
+            if self.path == "/client-a":
+                self.send_header("Set-Cookie", "secret=client-a; Path=/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", seen=seen)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestCallbackSession:
+    # _post_callback is called directly: validate_callback_url rejects a local receiver.
+    def test_a_cookie_from_one_receiver_never_reaches_another(self, receiver) -> None:
+        session = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
+        _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
+        _post_callback(f"{receiver.url}/client-b", b"{}", None, session)
+
+        assert receiver.seen[1]["cookie"] is None
+        assert len(session.cookies) == 0
+
+    def test_a_plain_session_would_leak_the_cookie(self, receiver) -> None:
+        # Proves the receiver can catch a leak, so the test above is meaningful.
+        session = requests.Session()
+        _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
+        _post_callback(f"{receiver.url}/client-b", b"{}", None, session)
+
+        assert receiver.seen[1]["cookie"] == "secret=client-a"
+
+    def test_jobs_reuse_one_connection(self, receiver) -> None:
+        session = create_callback_session(settings.DEDUP_CALLBACK_POOL_SIZE)
+        for _ in range(3):
+            _post_callback(f"{receiver.url}/client-a", b"{}", None, session)
+
+        assert len({request["port"] for request in receiver.seen}) == 1
+
+    def test_worker_session_ignores_environment_proxies_and_sizes_the_pool(
+        self,
+    ) -> None:
+        from app.services.assessment.duplicate_detection import service
+
+        session = service._callbacks
+
+        assert session.trust_env is False
+        adapter = session.get_adapter("https://hook.example.com")
+        assert adapter._pool_maxsize == settings.DEDUP_CALLBACK_POOL_SIZE

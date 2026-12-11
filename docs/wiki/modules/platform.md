@@ -11,7 +11,7 @@ All paths relative to `backend/app/`.
 | Feature flags | `api/routes/features.py` | `feature_flag` (`models/feature_flag.py`) | `core/feature_flags/`, `crud/feature_flag.py` |
 | Languages | `api/routes/languages.py` | `global.languages` (`models/language.py`) | `crud/language.py` |
 | Credentials | `api/routes/credentials.py` | `credential` (`models/credentials.py`) | `crud/credentials.py`; provider keys per org/project; envelope encryption (KMS-wrapped data key + AES-GCM), prefix-versioned ciphertexts |
-| Model config | `api/routes/model_config.py` | `model_config` (`models/model_config.py`) | `crud/model_config.py`; cost: `estimate_model_cost` (single lookup) vs `list_active_model_pricing` + `compute_cost_from_pricing` (one batched lookup — use in loops/aggregations, e.g. `services/analytics/aggregation.py`) |
+| Model config | `api/routes/model_config.py` | `model_config` (`models/model_config.py`) | `crud/model_config.py`; cost: `estimate_model_cost` (single lookup) vs `list_model_pricing` + `compute_cost_from_pricing` (one batched lookup — use in loops/aggregations, e.g. `services/analytics/aggregation.py`) |
 | Bucket providers | — | reuses `credential` (`google-gcp`) | `services/buckets/` — global registry + resolver (`providers/`), GCS V4 signed + bulk-signed URLs with a 24h expiry cap (`providers/gcs.py`, cap in `providers/base.py`), attachment path selection + URL resolution (`attachments.py`) |
 | Webhook log | — (write-only, no reader yet) | `webhook_log` (`models/webhook_log.py`) | `crud/webhook_log.py`; one row per `send_callback` (`utils.py`) call: DELIVERED / FAILED / REJECTED (SSRF-validation failure, no request), attempt count, last status code, `latency` (ms, all attempts incl. backoff), `request_bytes`, client `request_metadata` (payload itself not stored), truncated response, `trace_id` = correlation id. Attribution via `send_callback` kw-only `resource_type` / `resource_id` / `project_id` / `organization_id` / `request_metadata`; write failures are logged and swallowed |
 | Cron | `api/routes/cron.py` | — | triggers batch polling (`crud/evaluations/cron.py`, `crud/assessment/cron.py` — the latter polls `method == RUN` assessments only; API-client BATCH runs are driven by their own Celery self-re-enqueue); `llm_call` retention redaction (`services/llm/retention.py`, see [llm-call.md](llm-call.md)) |
@@ -59,6 +59,8 @@ provider with no rows is invisible to the config UI.
 
 A `config.effort` key marks a reasoning model (`is_reasoning_model`): the OpenAI
 mapper routes `effort` into `reasoning`, and config-version updates strip
-`temperature`. A missing (provider, model) row only logs a warning at config
-save — validation is liberal — but the model then gets no effort handling and
-no cost estimate (`pricing` NULL also means no estimate).
+`temperature`. For OpenAI, a missing or inactive model row is rejected (400,
+pointing at `DEFAULT_TEXT_MODELS["openai"]`) at config/version save, inline
+`/llm/call`, and stored-config resolution (`crud/model_config.py:_validate_model_or_raise`).
+Other providers only log a warning, and the model then gets no effort handling
+and no cost estimate (`pricing` NULL also means no estimate).
