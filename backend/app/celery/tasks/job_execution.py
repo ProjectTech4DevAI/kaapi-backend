@@ -3,8 +3,8 @@
 `default` (every task below except the `evaluations` ones), ordered by the
 per-task `priority`:
 
-    9  LLM call + LLM chain (run_llm_job, run_llm_chain_job, run_response_job,
-       run_guardrails_job, run_chatbot_session_message, run_duplicate_detection,
+    9  LLM call + LLM chain (run_llm_job, run_llm_chain_job, run_guardrails_job,
+       run_chatbot_session_message, run_duplicate_detection,
        fail_duplicate_detection)
     6  Prompt improvement + iteration graph (run_prompt_improvement,
        run_evaluation_iteration_graph_step)
@@ -88,21 +88,6 @@ def run_llm_chain_job(self, project_id: int, job_id: str, trace_id: str, **kwarg
 
     _set_trace(trace_id)
     return execute_chain_job(
-        project_id=project_id,
-        job_id=job_id,
-        task_id=current_task.request.id,
-        task_instance=self,
-        **kwargs,
-    )
-
-
-@celery_app.task(bind=True, queue="default", priority=9)
-@gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "run_response_job")
-def run_response_job(self, project_id: int, job_id: str, trace_id: str, **kwargs):
-    from app.services.response.jobs import execute_job
-
-    _set_trace(trace_id)
-    return execute_job(
         project_id=project_id,
         job_id=job_id,
         task_id=current_task.request.id,
