@@ -13,7 +13,6 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from app.core.audio_utils import AudioRef, pcm_to_wav
-from app.core.config import settings
 from app.models.llm import (
     ImageContent,
     NativeCompletionConfig,
@@ -89,18 +88,6 @@ def tts_response(
 def call_kwargs(client: GoogleGCPClient) -> dict[str, Any]:
     client.genai.models.generate_content.assert_called_once()
     return client.genai.models.generate_content.call_args.kwargs
-
-
-def platform_settings(**overrides: Any):
-    values: dict[str, Any] = {
-        "GCP_VERTEX_API_KEY": "",
-        "GCP_SA_KEY": "",
-        "GCP_PROJECT_ID": "",
-        "GCP_VERTEX_LOCATION": "",
-        "GCS_AUDIO_BUCKET": "",
-    }
-    values.update(overrides)
-    return patch.multiple(settings, **values)
 
 
 @pytest.fixture
@@ -186,10 +173,9 @@ class TestParseSaInfo:
 
 
 class TestCreateClient:
-    def test_service_account_path_builds_vertex_client_with_credentials(self):
+    def test_sa_key_builds_vertex_client_with_credentials(self):
         sa_creds = object()
         with (
-            platform_settings(GCP_VERTEX_API_KEY="platform-key"),
             patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=sa_creds),
             patch(f"{GCP_MODULE}.genai.Client") as mock_client,
         ):
@@ -208,135 +194,64 @@ class TestCreateClient:
         assert kwargs["location"] == "europe-west4"
         assert kwargs["credentials"] is sa_creds
         assert kwargs["http_options"].retry_options.attempts == 3
-        # The SDK rejects credentials + api_key together.
         assert "api_key" not in kwargs
         assert c.genai is mock_client.return_value
         assert c.project_id == "byok-proj"
         assert c.sa_info == SA_INFO
         assert c.gcs_bucket == "byok-bucket"
 
-    def test_project_id_falls_back_to_sa_info(self):
+    def test_defaults_to_sa_project_global_location_and_no_bucket(self):
         with (
-            platform_settings(),
             patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
             patch(f"{GCP_MODULE}.genai.Client") as mock_client,
         ):
             c = GoogleGCPProvider.create_client({"sa_key": SA_INFO})
 
-        assert mock_client.call_args.kwargs["project"] == "sa-proj"
-        assert c.project_id == "sa-proj"
-
-    def test_location_defaults_to_global(self):
-        with (
-            platform_settings(),
-            patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
-            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
-        ):
-            GoogleGCPProvider.create_client({"sa_key": SA_INFO})
-
-        assert mock_client.call_args.kwargs["location"] == "global"
-
-    def test_platform_sa_json_string_is_used(self):
-        with (
-            platform_settings(GCP_SA_KEY=json.dumps(SA_INFO)),
-            patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
-            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
-        ):
-            c = GoogleGCPProvider.create_client({})
-
-        assert "credentials" in mock_client.call_args.kwargs
-        assert c.sa_info == SA_INFO
-
-    def test_malformed_sa_falls_back_to_api_key(self):
-        with (
-            platform_settings(),
-            patch(
-                f"{GCP_MODULE}.build_gcp_sa_credentials",
-                side_effect=ValueError("no private_key"),
-            ),
-            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
-        ):
-            c = GoogleGCPProvider.create_client({"sa_key": SA_INFO, "api_key": "k"})
-
         kwargs = mock_client.call_args.kwargs
-        assert kwargs["api_key"] == "k"
-        assert "credentials" not in kwargs
-        assert c.sa_info is None
+        assert kwargs["project"] == "sa-proj"
+        assert kwargs["location"] == "global"
+        assert c.gcs_bucket is None
 
-    def test_malformed_sa_without_api_key_raises(self):
+    @pytest.mark.parametrize(
+        "credentials",
+        [{}, {"project_id": "ngo"}, {"sa_key": {}}, {"sa_key": "not-json"}],
+        ids=["empty", "project_id_only", "empty_sa", "non_json_sa"],
+    )
+    def test_without_usable_sa_key_raises(self, credentials):
         with (
-            platform_settings(),
+            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
+            pytest.raises(ValueError, match="need sa_key"),
+        ):
+            GoogleGCPProvider.create_client(credentials)
+        mock_client.assert_not_called()
+
+    def test_legacy_api_key_is_ignored(self):
+        with (
+            patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
+            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
+        ):
+            GoogleGCPProvider.create_client({"sa_key": SA_INFO, "api_key": "k"})
+
+        assert "api_key" not in mock_client.call_args.kwargs
+
+    def test_malformed_sa_raises(self):
+        with (
             patch(
                 f"{GCP_MODULE}.build_gcp_sa_credentials",
                 side_effect=KeyError("client_email"),
             ),
-            patch(f"{GCP_MODULE}.genai.Client"),
-            pytest.raises(ValueError, match="Google GCP credentials missing"),
+            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
+            pytest.raises(ValueError, match="sa_key is malformed"),
         ):
             GoogleGCPProvider.create_client({"sa_key": SA_INFO})
+        mock_client.assert_not_called()
 
-    def test_sa_without_project_id_uses_api_key(self):
-        sa_no_project = {"type": "service_account"}
+    def test_sa_without_any_project_id_raises(self):
         with (
-            platform_settings(),
-            patch(f"{GCP_MODULE}.build_gcp_sa_credentials", return_value=object()),
             patch(f"{GCP_MODULE}.genai.Client") as mock_client,
+            pytest.raises(ValueError, match="missing project_id"),
         ):
-            c = GoogleGCPProvider.create_client(
-                {"sa_key": sa_no_project, "api_key": "k"}
-            )
-
-        assert mock_client.call_args.kwargs["api_key"] == "k"
-        assert "credentials" not in mock_client.call_args.kwargs
-        assert c.sa_info == sa_no_project
-
-    def test_byok_overrides_platform_settings(self):
-        with (
-            platform_settings(
-                GCP_VERTEX_API_KEY="platform-key",
-                GCP_PROJECT_ID="platform-proj",
-                GCS_AUDIO_BUCKET="platform-bucket",
-            ),
-            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
-        ):
-            c = GoogleGCPProvider.create_client(
-                {
-                    "api_key": "byok-key",
-                    "project_id": "byok-proj",
-                    "gcs_bucket": "byok-bucket",
-                }
-            )
-
-        assert mock_client.call_args.kwargs["api_key"] == "byok-key"
-        assert c.project_id == "byok-proj"
-        assert c.gcs_bucket == "byok-bucket"
-
-    def test_partial_byok_fills_from_platform(self):
-        with (
-            platform_settings(
-                GCP_VERTEX_API_KEY="platform-key",
-                GCP_PROJECT_ID="platform-proj",
-                GCS_AUDIO_BUCKET="platform-bucket",
-            ),
-            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
-        ):
-            c = GoogleGCPProvider.create_client({"api_key": "byok-key"})
-
-        assert mock_client.call_args.kwargs["api_key"] == "byok-key"
-        assert c.project_id == "platform-proj"
-        assert c.gcs_bucket == "platform-bucket"
-
-    def test_missing_everything_raises_value_error(self):
-        with (
-            platform_settings(),
-            patch(f"{GCP_MODULE}.genai.Client") as mock_client,
-            pytest.raises(ValueError) as exc_info,
-        ):
-            GoogleGCPProvider.create_client({})
-
-        msg = str(exc_info.value)
-        assert "sa_key" in msg
-        assert "api_key" in msg
+            GoogleGCPProvider.create_client({"sa_key": {"type": "service_account"}})
         mock_client.assert_not_called()
 
 

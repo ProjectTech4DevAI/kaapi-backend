@@ -207,7 +207,6 @@ class TestFileIO:
 
 class TestFromCredentials:
     _CRED = {
-        "api_key": "test-key",
         "project_id": "proj",
         "location": "us-central1",
         "gcs_bucket": _BUCKET,
@@ -226,7 +225,7 @@ class TestFromCredentials:
         assert genai_client.call_args.kwargs["vertexai"] is True
         gcs_client.assert_called_once()
 
-    @pytest.mark.parametrize("drop", ["project_id", "location", "gcs_bucket", "sa_key"])
+    @pytest.mark.parametrize("drop", ["gcs_bucket", "sa_key"])
     def test_missing_field_raises(self, drop):
         cred = {k: v for k, v in self._CRED.items() if k != drop}
         with pytest.raises(ValueError, match=drop):
