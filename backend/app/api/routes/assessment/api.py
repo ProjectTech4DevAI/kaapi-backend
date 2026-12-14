@@ -6,7 +6,7 @@ Run mode is inferred from the input shape:
       batch series.
 
 A BATCH result is delivered to the request's `callback_url` when one is given, and is
-always readable from `GET /assessments/{assessment_id}`.
+always readable from `GET /assessments/{assessment_id}` as signed file URLs.
 """
 
 import logging
@@ -79,24 +79,36 @@ def list_assessments(
         int | None,
         Query(ge=1, description="Config version; omit for every version of config_id"),
     ] = None,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> APIResponse[list[AssessmentSummary]]:
-    """BATCH assessments newest-first, optionally narrowed to one config or version."""
+    """BATCH assessments newest-first, metadata only, with offset pagination."""
+    organization_id = auth_context.organization_.id
+    project_id = auth_context.project_.id
     rows = api_crud.list_assessments_with_execution(
         session=session,
-        organization_id=auth_context.organization_.id,
-        project_id=auth_context.project_.id,
+        organization_id=organization_id,
+        project_id=project_id,
         config_id=config_id,
         config_version=version,
         limit=limit,
         offset=offset,
     )
+    total = api_crud.count_assessments(
+        session=session,
+        organization_id=organization_id,
+        project_id=project_id,
+        config_id=config_id,
+        config_version=version,
+    )
     return APIResponse.success_response(
-        data=[
-            results.build_summary(assessment, execution, submission_name)
-            for assessment, execution, submission_name in rows
-        ]
+        data=[results.build_summary(row) for row in rows],
+        metadata={
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": offset + len(rows) < total,
+        },
     )
 
 
@@ -110,12 +122,8 @@ def get_assessment_detail(
     assessment_id: UUID,
     session: SessionDep,
     auth_context: AuthContextDep,
-    include_input: Annotated[
-        bool,
-        Query(description="Echo each row's submitted columns (one extra storage read)"),
-    ] = False,
 ) -> APIResponse[AssessmentDetailResponse]:
-    """Status plus every row produced so far; safe to poll while the run is in flight."""
+    """Status plus signed URLs of the run's files; safe to poll while in flight."""
     assessment = get_assessment_by_id(
         session=session,
         assessment_id=assessment_id,
@@ -132,7 +140,5 @@ def get_assessment_detail(
         )
 
     return APIResponse.success_response(
-        data=results.build_detail(
-            session=session, assessment=assessment, include_input=include_input
-        )
+        data=results.build_detail(session=session, assessment=assessment)
     )

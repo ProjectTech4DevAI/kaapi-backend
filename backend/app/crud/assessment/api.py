@@ -9,9 +9,10 @@ import logging
 from typing import Any, TypeVar, cast
 from uuid import UUID, uuid4
 
+from sqlalchemy import ColumnElement, func, literal_column, update
 from sqlalchemy import cast as sa_cast
-from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import QueryableAttribute, load_only
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session, col, select
 
@@ -24,6 +25,7 @@ from app.models.assessment import (
     AssessmentStatus,
     AssessmentSubmission,
     BatchRunState,
+    StageProgress,
 )
 from app.models.config.assessment_blob import AssessmentConfigBlob
 from app.models.config.config import ConfigTag
@@ -32,6 +34,35 @@ logger = logging.getLogger(__name__)
 
 # update_status works on either status-bearing row; the TypeVar preserves which.
 StatusModel = TypeVar("StatusModel", Assessment, AssessmentRun)
+
+# (assessment, execution, submission name, stage progress from the bag)
+AssessmentListRow = tuple[
+    Assessment, AssessmentRun | None, str | None, StageProgress | None
+]
+
+PIPELINE_STAGES_PATH = "$.pipeline[*].stage"
+
+# SQLModel types fields as their Python values; load_only needs the mapped attribute.
+LIST_ASSESSMENT_COLUMNS = cast(
+    tuple[QueryableAttribute[object], ...],
+    (
+        Assessment.method,
+        Assessment.status,
+        Assessment.experiment_name,
+        Assessment.submission_id,
+        Assessment.inserted_at,
+        Assessment.updated_at,
+    ),
+)
+LIST_EXECUTION_COLUMNS = cast(
+    tuple[QueryableAttribute[object], ...],
+    (
+        AssessmentRun.config_id,
+        AssessmentRun.config_version,
+        AssessmentRun.total_items,
+        AssessmentRun.error_message,
+    ),
+)
 
 
 def create_assessment(
@@ -191,51 +222,126 @@ def update_status(
     return obj
 
 
+def _batch_conditions(
+    *,
+    organization_id: int,
+    project_id: int,
+    assessment_id: UUID | None,
+    config_id: UUID | None,
+    config_version: int | None,
+) -> list[ColumnElement[bool]]:
+    """Filters shared by the list and its count: this project's BATCH rows."""
+    conditions = [
+        col(Assessment.method) == AssessmentMethod.BATCH,
+        col(Assessment.organization_id) == organization_id,
+        col(Assessment.project_id) == project_id,
+    ]
+    if assessment_id is not None:
+        conditions.append(col(Assessment.id) == assessment_id)
+    if config_id is not None:
+        conditions.append(col(AssessmentRun.config_id) == config_id)
+        if config_version is not None:
+            conditions.append(col(AssessmentRun.config_version) == config_version)
+    return conditions
+
+
 def list_assessments_with_execution(
+    *,
+    session: Session,
+    organization_id: int,
+    project_id: int,
+    assessment_id: UUID | None = None,
+    config_id: UUID | None = None,
+    config_version: int | None = None,
+    limit: int,
+    offset: int = 0,
+) -> list[AssessmentListRow]:
+    """BATCH assessments newest-first, with execution, submission name and stage keys.
+
+    Metadata columns only; ``raiseload`` makes touching any other column an error, so
+    ``input`` or the execution bag can never be pulled in by accident.
+    """
+    execution = col(AssessmentRun.execution)
+    stage_progress = func.jsonb_build_object(
+        literal_column("'stage'"),
+        execution["stage"],
+        literal_column("'stage_status'"),
+        execution["stage_status"],
+        literal_column("'stages'"),
+        func.jsonb_path_query_array(
+            execution, literal_column(f"'{PIPELINE_STAGES_PATH}'::jsonpath")
+        ),
+        type_=JSONB,
+    )
+    statement = (
+        select(
+            Assessment,
+            AssessmentRun,
+            col(AssessmentSubmission.name),
+            stage_progress,
+        )
+        .options(
+            load_only(*LIST_ASSESSMENT_COLUMNS, raiseload=True),
+            load_only(*LIST_EXECUTION_COLUMNS, raiseload=True),
+        )
+        .outerjoin(
+            AssessmentRun, col(AssessmentRun.assessment_id) == col(Assessment.id)
+        )
+        .outerjoin(
+            AssessmentSubmission,
+            col(AssessmentSubmission.id) == col(Assessment.submission_id),
+        )
+        .where(
+            *_batch_conditions(
+                organization_id=organization_id,
+                project_id=project_id,
+                assessment_id=assessment_id,
+                config_id=config_id,
+                config_version=config_version,
+            )
+        )
+        .order_by(col(Assessment.inserted_at).desc(), col(Assessment.id).desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return cast(list[AssessmentListRow], list(session.exec(statement).all()))
+
+
+def count_assessments(
     *,
     session: Session,
     organization_id: int,
     project_id: int,
     config_id: UUID | None = None,
     config_version: int | None = None,
-    limit: int = 50,
-    offset: int = 0,
-) -> list[tuple[Assessment, AssessmentRun | None, str | None]]:
-    """BATCH assessments newest-first, each with its execution and submission name.
-
-    BATCH only: it has exactly one execution, so the join yields one row per assessment;
-    a RUN parent has one run per config and would repeat. Outer joins so an inline BATCH
-    (no submission) and a failed execution insert still list.
-    """
+) -> int:
+    """Total BATCH rows under the same filters as ``list_assessments_with_execution``."""
     statement = (
-        select(Assessment, AssessmentRun, AssessmentSubmission.name)
-        .join(
-            AssessmentRun,
-            col(AssessmentRun.assessment_id) == col(Assessment.id),
-            isouter=True,
+        select(func.count())
+        .select_from(Assessment)
+        .outerjoin(
+            AssessmentRun, col(AssessmentRun.assessment_id) == col(Assessment.id)
         )
-        .join(
-            AssessmentSubmission,
-            col(AssessmentSubmission.id) == col(Assessment.submission_id),
-            isouter=True,
+        .where(
+            *_batch_conditions(
+                organization_id=organization_id,
+                project_id=project_id,
+                assessment_id=None,
+                config_id=config_id,
+                config_version=config_version,
+            )
         )
-        .where(Assessment.method == AssessmentMethod.BATCH)
-        .where(Assessment.organization_id == organization_id)
-        .where(Assessment.project_id == project_id)
     )
-    if config_id is not None:
-        statement = statement.where(AssessmentRun.config_id == config_id)
-        if config_version is not None:
-            statement = statement.where(AssessmentRun.config_version == config_version)
+    return session.exec(statement).one()
 
-    statement = (
-        statement.order_by(
-            col(Assessment.inserted_at).desc(), col(Assessment.id).desc()
-        )
-        .limit(limit)
-        .offset(offset)
+
+def get_stage_output_urls(*, session: Session, assessment_id: UUID) -> dict[str, str]:
+    """Stage dump urls from the execution bag, read without loading the bag."""
+    statement = select(col(AssessmentRun.execution)["stage_output_urls"]).where(
+        col(AssessmentRun.assessment_id) == assessment_id
     )
-    return list(session.exec(statement).all())
+    urls: dict[str, str] | None = session.exec(statement).first()
+    return urls or {}
 
 
 def get_config_blob(

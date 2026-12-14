@@ -1,18 +1,17 @@
-Fetch a BATCH assessment's status and every row it has produced so far.
+Fetch a BATCH assessment's status and signed URLs of its files.
 
-Safe to poll while the run is in flight. `items` always holds exactly `total_items`
-entries, in submission order, including placeholders for rows the provider has not
-returned yet (`output.assessment` is `null`) and for rows a pre-filter gated out.
+Safe to poll while the run is in flight. The response carries the same metadata as a
+list row plus `files`, a map of signed URLs (valid for one day); a field is `null` when
+the file does not exist yet:
 
-Each row carries:
+- `topic_relevance` — the pre-filter stage's raw provider output, once that stage completes.
+- `assessment` — the assessment stage's raw provider output, once that stage completes.
+- `errors` — `errors.jsonl`, written when the run is terminal and something failed.
+- `input` — the submitted rows (`submission.jsonl`).
 
-- `row_index` — position in the original submission; the stable correlator.
-- `input` — the submitted row, echoed back only when `include_input=true`. That flag
-  re-reads the stored submission from object storage on every call, so leave it off in
-  a tight poll loop and set it once the run is terminal. `null` if the stored submission
-  could not be read.
-- `output` — identical in shape to the webhook payload's item, so one parser serves both.
-- `error` — the provider's error for that row, when it failed.
+Rows are not returned inline. Each line of a provider output file names its row as
+`row_<index>` (the position in the original submission), under `custom_id` for OpenAI
+and `key` for Gemini.
 
 Stop polling once `status` is `COMPLETED`, `COMPLETED_WITH_ERRORS` or `FAILED`. On a
 failed run, `error` carries the reason.
