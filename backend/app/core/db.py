@@ -8,27 +8,11 @@ from app.models import User, UserCreate
 
 def get_engine():
     """Get database engine with current settings."""
-    # Import settings dynamically to get the current instance
-    from app.core.config import settings
-
-    # Configure connection pool settings
-    # For testing, we need more connections since tests run in parallel
-    pool_size = 5
-    max_overflow = 10
-    pool_timeout = 30
-
-    if settings.ENVIRONMENT == "development":
-        pool_size = 20
-        max_overflow = 30
-    elif settings.ENVIRONMENT == "staging":
-        pool_size = settings.STAGING_DB_POOL_SIZE
-        max_overflow = settings.STAGING_DB_MAX_OVERFLOW
-        pool_timeout = settings.STAGING_DB_POOL_TIMEOUT
     return create_engine(
         str(settings.SQLALCHEMY_DATABASE_URI),
-        pool_size=pool_size,
-        max_overflow=max_overflow,
-        pool_timeout=pool_timeout,
+        pool_size=settings.DB_POOL_SIZE,
+        max_overflow=settings.DB_MAX_OVERFLOW,
+        pool_timeout=settings.DB_POOL_TIMEOUT,
         pool_pre_ping=True,
         pool_recycle=300,  # Recycle connections after 5 minutes
     )

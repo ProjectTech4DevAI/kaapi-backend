@@ -55,11 +55,9 @@ class Settings(BaseSettings):
     POSTGRES_USER: str
     POSTGRES_PASSWORD: str = ""
     POSTGRES_DB: str = ""
-    # Staging only, per process: pool connections stay open; overflow ones close when idle.
-    STAGING_DB_POOL_SIZE: int = Field(default=16, gt=0)
-    STAGING_DB_MAX_OVERFLOW: int = Field(default=10, ge=0)
-    # Seconds to wait for a free connection; short so a full pool fails fast instead of piling up requests.
-    STAGING_DB_POOL_TIMEOUT: int = Field(default=15, gt=0)
+    DB_POOL_SIZE: int = Field(default=5, gt=0)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0)
+    DB_POOL_TIMEOUT: int = Field(default=30, gt=0)
     KAAPI_GUARDRAILS_AUTH: str = ""
     KAAPI_GUARDRAILS_URL: str = ""
 
@@ -115,16 +113,6 @@ class Settings(BaseSettings):
     # KMS key (ID, ARN, or alias) for credential encryption
     AWS_KMS_KEY_ID: str = ""
 
-    # GCP Vertex AI platform defaults. Used when a project does not register
-    # its own ``google`` credential row (BYOK is all-or-nothing — see the
-    # Provider.GOOGLE comment in app/core/providers.py).
-    GCP_VERTEX_API_KEY: str = ""
-    GCP_VERTEX_LOCATION: str = ""
-    GCP_PROJECT_ID: str = ""
-    # Filesystem path to the platform-default GCP service-account JSON.
-    # Used by the registry fallback when a project has no ``google`` row.
-    GCP_SA_KEY: str = ""
-    GCS_AUDIO_BUCKET: str = ""
     # A batch can run for hours; sign attachment URLs for 24h so they don't expire mid-run.
     MAX_SIGNED_URL_EXPIRY_SECONDS: int = 86400
 
@@ -278,10 +266,6 @@ class Settings(BaseSettings):
     DEDUP_REDIS_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0)
     # Keep-alive callback connections per host, per worker process; below the worker concurrency, extra greenlets reconnect.
     DEDUP_CALLBACK_POOL_SIZE: int = Field(default=50, gt=0)
-    # Load testing only: fakes the Vertex search and Gemini call; one check waits latency ± jitter.
-    DEDUP_MOCK_PROVIDER_CALLS: bool = False
-    DEDUP_MOCK_LATENCY_SECONDS: float = 4.5
-    DEDUP_MOCK_JITTER_RATIO: float = 0.2
     # How long, per API worker process, the DUPLICATE_DETECTION flag is reused without a DB lookup.
     DEDUP_FLAG_CACHE_SECONDS: int = 300
 
