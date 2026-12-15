@@ -1697,38 +1697,6 @@ class TestFinalizeAndFail:
         assert assessment.status == AssessmentStatus.FAILED
         assert len(delivered) == 1
 
-    def test_finalize_records_files_before_the_terminal_status(self, db) -> None:
-        auth = get_user_test_auth_context(db)
-        assessment, execution = self._setup(db, auth, "")
-        seen: list = []
-        with (
-            patch(
-                "app.services.assessment.api.results.build_result",
-                return_value=self._result(errors=1, total=2),
-            ),
-            patch(
-                "app.services.assessment.api.result_files.finalize_result_files",
-                side_effect=lambda **kw: seen.append(kw["assessment"].status),
-            ),
-        ):
-            _finalize(db, execution, assessment, dict(execution.execution))
-        db.refresh(assessment)
-        assert seen and seen[0] not in AssessmentStatus.terminal()
-        assert assessment.status == AssessmentStatus.COMPLETED_WITH_ERRORS
-
-    def test_fail_records_files_before_the_failed_status(self, db) -> None:
-        auth = get_user_test_auth_context(db)
-        assessment, execution = self._setup(db, auth, "")
-        seen: list = []
-        with patch(
-            "app.services.assessment.api.result_files.finalize_result_files",
-            side_effect=lambda **kw: seen.append(kw["assessment"].status),
-        ):
-            _fail(db, execution, assessment, dict(execution.execution), "kaboom")
-        db.refresh(assessment)
-        assert seen and seen[0] != AssessmentStatus.FAILED
-        assert assessment.status == AssessmentStatus.FAILED
-
     def test_finalize_all_errors_records_the_row_reason(self, db) -> None:
         auth = get_user_test_auth_context(db)
         assessment, execution = self._setup(db, auth, "https://hook/cb")

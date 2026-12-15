@@ -36,14 +36,12 @@ logger = logging.getLogger(__name__)
 # update_status works on either status-bearing row; the TypeVar preserves which.
 StatusModel = TypeVar("StatusModel", Assessment, AssessmentRun)
 
-# (assessment, execution, submission name, stage progress from the bag)
 AssessmentListRow = tuple[
     Assessment, AssessmentRun | None, str | None, StageProgress | None
 ]
 
 PIPELINE_STAGES_PATH = "$.pipeline[*].stage"
 
-# SQLModel types fields as their Python values; load_only needs the mapped attribute.
 LIST_ASSESSMENT_COLUMNS = cast(
     tuple[QueryableAttribute[object], ...],
     (

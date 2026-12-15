@@ -216,6 +216,13 @@ def _submission_input_url(session: Session, assessment: Assessment) -> str | Non
         )
     except ObjectNotFoundError:
         return submission.object_store_url
+    except Exception:
+        logger.warning(
+            "[_submission_input_url] Could not check parsed rows, signing them anyway | "
+            "assessment_id=%s",
+            assessment.id,
+            exc_info=True,
+        )
     return rows_url
 
 

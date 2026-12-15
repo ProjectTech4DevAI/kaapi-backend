@@ -377,6 +377,33 @@ class TestDetail:
 
         assert detail.files.input == "signed:s3://b/submissions/x/upload.csv"
 
+    def test_failed_head_check_still_signs_parsed_rows(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        submission = self._uploaded(db, auth)
+        assessment, _ = _seed(db, auth, total=1, submission_id=submission.id)
+
+        with (
+            patch(_HEAD_STORE) as head_store,
+            patch(_PRESIGN_STORE, return_value=_signing_storage()),
+        ):
+            head_store.return_value.head.side_effect = CloudStorageError("denied")
+            detail = build_detail(session=db, assessment=assessment)
+
+        assert detail.files.input == "signed:s3://b/submissions/x/submission.jsonl"
+
+    def test_unavailable_head_storage_still_signs_parsed_rows(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        submission = self._uploaded(db, auth)
+        assessment, _ = _seed(db, auth, total=1, submission_id=submission.id)
+
+        with (
+            patch(_HEAD_STORE, side_effect=ValueError("no storage")),
+            patch(_PRESIGN_STORE, return_value=_signing_storage()),
+        ):
+            detail = build_detail(session=db, assessment=assessment)
+
+        assert detail.files.input == "signed:s3://b/submissions/x/submission.jsonl"
+
     def test_a_failing_presign_drops_only_its_own_file(self, db) -> None:
         auth = get_user_test_auth_context(db)
         assessment, _ = _seed(db, auth, submission_input="s3://b/sub.jsonl")

@@ -6,7 +6,7 @@ the file does not exist yet:
 
 - `topic_relevance` — the pre-filter stage's raw provider output, once that stage completes.
 - `assessment` — the assessment stage's raw provider output, once that stage completes.
-- `errors` — `errors.jsonl`, written before the run turns terminal, when something failed.
+- `errors` — `errors.jsonl`, written when the run is terminal and something failed.
 - `input` — the submitted rows (`submission.jsonl`).
 
 Rows are not returned inline. Each line of a provider output file names its row in
