@@ -969,6 +969,13 @@ def _finalize(
             bag["stage"], row_errors, len(result.items)
         )
         execution.error_message = failure_message
+    finalize_result_files(
+        session=session,
+        execution=execution,
+        assessment=assessment,
+        bag=bag,
+        failure_message=failure_message,
+    )
     api.update_status(session=session, obj=execution, status=status)
     api.update_status(session=session, obj=assessment, status=status)
     logger.info(
@@ -977,15 +984,6 @@ def _finalize(
         status,
         len(result.items),
         errors,
-    )
-
-    # Before the callback check: durability must not depend on a callback existing.
-    finalize_result_files(
-        session=session,
-        execution=execution,
-        assessment=assessment,
-        bag=bag,
-        failure_message=failure_message,
     )
 
     callback_url = bag.get("callback_url")
@@ -1048,19 +1046,19 @@ def _fail(
     bag["error"] = message
     api.save_execution_state(session=session, execution=execution, state=bag)
     execution.error_message = message
-    api.update_status(session=session, obj=execution, status=AssessmentStatus.FAILED)
-    api.update_status(session=session, obj=assessment, status=AssessmentStatus.FAILED)
-    logger.error(
-        "[_fail] Execution failed | execution_id=%s | message=%s", execution.id, message
-    )
-
-    # Before the callback check: durability must not depend on a callback existing.
+    # Before the status and the callback check: a poller that sees FAILED must already
+    # find the error file, and durability must not depend on a callback.
     finalize_result_files(
         session=session,
         execution=execution,
         assessment=assessment,
         bag=bag,
         failure_message=message,
+    )
+    api.update_status(session=session, obj=execution, status=AssessmentStatus.FAILED)
+    api.update_status(session=session, obj=assessment, status=AssessmentStatus.FAILED)
+    logger.error(
+        "[_fail] Execution failed | execution_id=%s | message=%s", execution.id, message
     )
 
     callback_url = bag.get("callback_url")

@@ -13,6 +13,7 @@ from typing import Any, cast
 from sqlmodel import Session
 
 from app.core.cloud import get_cloud_storage
+from app.core.cloud.storage import ObjectNotFoundError
 from app.crud.assessment import api
 from app.models.assessment import (
     Assessment,
@@ -196,6 +197,28 @@ def build_summary(row: api.AssessmentListRow) -> AssessmentSummary:
     )
 
 
+def _submission_input_url(session: Session, assessment: Assessment) -> str | None:
+    """Object-store url of the rows the run was submitted with.
+
+    Uploads that predate the parsed ``submission.jsonl`` only have the original file.
+    """
+    if assessment.submission_input:
+        return assessment.submission_input
+    if not assessment.submission_id:
+        return None
+    submission = session.get(AssessmentSubmission, assessment.submission_id)
+    if not submission:
+        return None
+    rows_url = submission_rows_url(submission.object_store_url)
+    try:
+        get_cloud_storage(session=session, project_id=assessment.project_id).head(
+            rows_url
+        )
+    except ObjectNotFoundError:
+        return submission.object_store_url
+    return rows_url
+
+
 def build_detail(
     *, session: Session, assessment: Assessment
 ) -> AssessmentDetailResponse:
@@ -217,12 +240,9 @@ def build_detail(
         if url:
             urls.setdefault(stage, url)
 
-    if assessment.submission_input:
-        urls[INPUT_FILE_KIND] = assessment.submission_input
-    elif assessment.submission_id:
-        submission = session.get(AssessmentSubmission, assessment.submission_id)
-        if submission:
-            urls[INPUT_FILE_KIND] = submission_rows_url(submission.object_store_url)
+    input_url = _submission_input_url(session, assessment)
+    if input_url:
+        urls[INPUT_FILE_KIND] = input_url
 
     signed = presign_urls(
         session=session,

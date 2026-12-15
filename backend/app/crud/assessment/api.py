@@ -9,10 +9,11 @@ import logging
 from typing import Any, TypeVar, cast
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from sqlalchemy import ColumnElement, func, literal_column, update
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import QueryableAttribute, load_only
+from sqlalchemy.orm import QueryableAttribute, defer, load_only
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session, col, select
 
@@ -333,6 +334,28 @@ def count_assessments(
         )
     )
     return session.exec(statement).one()
+
+
+def get_batch_detail_assessment(
+    *, session: Session, assessment_id: UUID, organization_id: int, project_id: int
+) -> Assessment:
+    """The assessment row for the poll endpoint, without the legacy inline ``input``."""
+    statement = (
+        select(Assessment)
+        .options(
+            defer(cast(QueryableAttribute[object], Assessment.input), raiseload=True)
+        )
+        .where(col(Assessment.id) == assessment_id)
+        .where(col(Assessment.organization_id) == organization_id)
+        .where(col(Assessment.project_id) == project_id)
+    )
+    assessment = session.exec(statement).first()
+    if not assessment:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Assessment {assessment_id} not found or not accessible",
+        )
+    return assessment
 
 
 def get_stage_output_urls(*, session: Session, assessment_id: UUID) -> dict[str, str]:

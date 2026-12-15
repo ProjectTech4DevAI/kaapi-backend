@@ -20,7 +20,6 @@ from app.api.docs.assessment.examples import ASSESSMENT_CREATE_EXAMPLES
 from app.api.openapi_docs import request_examples
 from app.api.permissions import Permission, require_permission
 from app.crud.assessment import api as api_crud
-from app.crud.assessment.core import get_assessment_by_id
 from app.models.assessment import (
     AssessmentCreate,
     AssessmentDetailResponse,
@@ -124,7 +123,7 @@ def get_assessment_detail(
     auth_context: AuthContextDep,
 ) -> APIResponse[AssessmentDetailResponse]:
     """Status plus signed URLs of the run's files; safe to poll while in flight."""
-    assessment = get_assessment_by_id(
+    assessment = api_crud.get_batch_detail_assessment(
         session=session,
         assessment_id=assessment_id,
         organization_id=auth_context.organization_.id,
