@@ -17,6 +17,10 @@ from app.models.llm.request import TextContent, ImageContent, PDFContent
 ContentPart = TextContent | ImageContent | PDFContent
 
 
+class TransientProviderError(str):
+    """Provider error text for a failure that a retry can fix; still a plain `str`."""
+
+
 class MultiModalInput(SQLModel):
     """Resolved multimodal input containing a list of content parts."""
 

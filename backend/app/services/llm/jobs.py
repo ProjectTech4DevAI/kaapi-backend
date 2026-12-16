@@ -98,6 +98,7 @@ from app.services.llm.mappers import (
     resolve_default_audio_provider,
     transform_kaapi_config_to_native,
 )
+from app.services.llm.providers.base import TransientProviderError
 from app.services.llm.providers.registry import LLMProvider, get_llm_provider
 from app.utils import (
     APIResponse,
@@ -1530,10 +1531,10 @@ def execute_llm_call(
         if not response:
             ctx.metrics_finished(provider=provider_name, model=model_name)
             error_message = error or "Unknown error occurred"
-            # ponytail: every provider failure retries, even deterministic 4xx (unbilled).
-            # Upgrade: have providers return the error category.
             return BlockResult(
-                error=error_message, llm_call_id=ctx.llm_call_id, retryable=True
+                error=error_message,
+                llm_call_id=ctx.llm_call_id,
+                retryable=isinstance(error, TransientProviderError),
             )
 
         output = response.response.output

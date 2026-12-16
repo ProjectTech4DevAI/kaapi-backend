@@ -15,9 +15,20 @@ from app.models.llm import (
 from app.models.llm.constants import CompletionType
 from app.models.llm.request import ConversationConfig
 
+from app.services.llm.providers.base import TransientProviderError
 from app.services.llm.providers.open_ai import OpenAIProvider
 from app.tests.utils.openai import mock_openai_response
 from app.tests.utils.test_data import OPENAI_DEFAULT_MODEL
+
+
+def _status_error(
+    cls: type[openai.APIStatusError], status: int
+) -> openai.APIStatusError:
+    return cls(
+        message="upstream error",
+        response=MagicMock(status_code=status, request=MagicMock(), headers={}),
+        body=None,
+    )
 
 
 class TestOpenAIProvider:
@@ -319,6 +330,48 @@ class TestOpenAIProvider:
         assert result is None
         assert error is not None
         assert error.startswith("OpenAI request timed out:")
+
+    @pytest.mark.parametrize(
+        ("exception_factory", "transient"),
+        [
+            (lambda: _status_error(openai.RateLimitError, 429), True),
+            (lambda: _status_error(openai.InternalServerError, 503), True),
+            (lambda: _status_error(openai.ConflictError, 409), True),
+            (lambda: openai.APITimeoutError(request=MagicMock()), True),
+            (lambda: openai.APIConnectionError(request=MagicMock()), True),
+            (lambda: _status_error(openai.BadRequestError, 400), False),
+            (lambda: _status_error(openai.AuthenticationError, 401), False),
+            (lambda: _status_error(openai.PermissionDeniedError, 403), False),
+            (lambda: _status_error(openai.NotFoundError, 404), False),
+            (lambda: Exception("boom"), False),
+        ],
+        ids=[
+            "429",
+            "503",
+            "409",
+            "timeout",
+            "connection",
+            "400",
+            "401",
+            "403",
+            "404",
+            "unexpected",
+        ],
+    )
+    def test_only_transient_failures_are_marked(
+        self,
+        provider,
+        mock_client,
+        completion_config,
+        query_params,
+        exception_factory,
+        transient,
+    ):
+        mock_client.responses.create.side_effect = exception_factory()
+
+        _, error = provider.execute(completion_config, query_params, "Test query")
+
+        assert isinstance(error, TransientProviderError) is transient
 
     def test_execute_with_conversation_config_without_id_or_auto_create(
         self, provider, mock_client, completion_config, query_params
