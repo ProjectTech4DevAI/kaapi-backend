@@ -1,7 +1,7 @@
 """drop fine_tuning and model_evaluation
 
-Revision ID: 097
-Revises: 096
+Revision ID: 099
+Revises: 098
 Create Date: 2026-12-04 00:00:00.000000
 
 The Fine-tuning and Model evaluation modules were removed, so nothing reads or
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "097"
-down_revision = "096"
+revision = "099"
+down_revision = "098"
 branch_labels = None
 depends_on = None
 
