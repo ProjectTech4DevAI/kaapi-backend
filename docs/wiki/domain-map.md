@@ -42,7 +42,6 @@ APIKey → Organization, Project, User  # programmatic access
 | CollectionJob | collection_job.py | Collection, Project | async collection create/delete (logical) |
 | File | file.py | Org, Project | STT samples; object storage keys (logical) |
 | Assistant | assistants.py | Org, Project | OpenAI assistants API (logical) |
-| OpenAIThread | threads.py | — | thread results read path (logical) |
 | Language | language.py (`global.languages`) | — | EvaluationDataset, EvaluationRun, STT |
 | FeatureFlag | feature_flag.py | Org, Project | route gating (logical) |
 | Notification | notification.py | Project, User | notification service |

@@ -194,7 +194,6 @@ from .project import (
     ProjectSettingsUpdate,
     ProjectUpdate,
 )
-from .threads import OpenAIThread, OpenAIThreadBase, OpenAIThreadCreate
 from .user import (
     NewPassword,
     UpdatePassword,

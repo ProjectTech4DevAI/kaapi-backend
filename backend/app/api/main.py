@@ -25,7 +25,6 @@ from app.api.routes import (
     onboarding,
     organization,
     project,
-    threads,
     user_project,
     users,
     utils,
@@ -66,7 +65,6 @@ api_router.include_router(model_config.router)
 api_router.include_router(onboarding.router)
 api_router.include_router(organization.router)
 api_router.include_router(project.router)
-api_router.include_router(threads.router)
 api_router.include_router(user_project.router)
 api_router.include_router(users.router)
 api_router.include_router(utils.router)
