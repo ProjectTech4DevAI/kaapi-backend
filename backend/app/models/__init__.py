@@ -142,14 +142,6 @@ from .feature_flag import (
     FeatureFlagUpdate,
 )
 from .file import AudioUploadResponse, File, FilePublic, FileType
-from .fine_tuning import (
-    FineTuning,
-    FineTuningJobBase,
-    FineTuningJobCreate,
-    FineTuningJobPublic,
-    FineTuningStatus,
-    FineTuningUpdate,
-)
 from .job import Job, JobStatus, JobType, JobUpdate
 from .language import (
     Language,
@@ -178,14 +170,6 @@ from .model_config import (
     ModelConfigListPublic,
     ModelConfigPublic,
     ModelConfigUpdate,
-)
-from .model_evaluation import (
-    ModelEvaluation,
-    ModelEvaluationBase,
-    ModelEvaluationCreate,
-    ModelEvaluationPublic,
-    ModelEvaluationStatus,
-    ModelEvaluationUpdate,
 )
 from .notification import (
     Notification,

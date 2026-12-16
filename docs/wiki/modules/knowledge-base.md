@@ -1,6 +1,6 @@
 # Module: Knowledge Base
 
-Documents + collections for RAG: upload documents and group them into provider vector-store collections. Document transformation (Zerox pdf→markdown) was removed; `doc_transformation_job` was dropped in migration 096.
+Documents + collections for RAG: upload documents and group them into provider vector-store collections. Document transformation (Zerox pdf→markdown) was removed; `doc_transformation_job` was dropped in migration 098.
 Deep dive: `docs/architecture/kaapi-knowledge-base-ARCHITECTURE.md` (§3 upload, §5 collection lifecycle, §6 batching, §7 dedup, §8 provider abstraction, §10 deletion).
 
 All paths relative to `backend/app/`.

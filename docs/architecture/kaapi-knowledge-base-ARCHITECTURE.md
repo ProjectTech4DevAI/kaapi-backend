@@ -521,8 +521,7 @@ is DB + storage only; it never touches collections or the provider:
 - `DELETE /documents/{id}` sets `deleted_at` on the row. Bytes stay in S3. The
   document drops out of document endpoints and of `GET /collections/{id}?include_docs=true`.
 - `DELETE /documents/{id}/permanent` deletes the S3 object, then the row. Rows
-  that reference the document (legacy transformed documents, `fine_tuning`,
-  `model_evaluation`, `document_collection`) go via
+  that reference the document (legacy transformed documents, `document_collection`) go via
   `ON DELETE CASCADE`. Soft-deleted documents can be purged too.
 
 Collections that contain the document keep their vector stores and provider

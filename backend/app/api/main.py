@@ -15,7 +15,6 @@ from app.api.routes import (
     documents,
     evaluations,
     features,
-    fine_tuning,
     guardrails,
     languages,
     llm,
@@ -23,7 +22,6 @@ from app.api.routes import (
     llm_sts,
     login,
     model_config,
-    model_evaluation,
     onboarding,
     organization,
     project,
@@ -58,7 +56,6 @@ api_router.include_router(documents.router)
 api_router.include_router(duplicate_detection.router)
 api_router.include_router(evaluations.router)
 api_router.include_router(features.router)
-api_router.include_router(fine_tuning.router)
 api_router.include_router(languages.router)
 api_router.include_router(llm.router)
 api_router.include_router(llm_chain.router)
@@ -66,7 +63,6 @@ api_router.include_router(guardrails.router)
 api_router.include_router(llm_sts.router)
 api_router.include_router(login.router)
 api_router.include_router(model_config.router)
-api_router.include_router(model_evaluation.router)
 api_router.include_router(onboarding.router)
 api_router.include_router(organization.router)
 api_router.include_router(project.router)

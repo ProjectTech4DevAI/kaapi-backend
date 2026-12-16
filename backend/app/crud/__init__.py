@@ -50,24 +50,6 @@ from .assistants import (
     delete_assistant,
 )
 
-from .fine_tuning import (
-    create_fine_tuning_job,
-    fetch_by_id,
-    fetch_by_provider_job_id,
-    fetch_by_document_id,
-    update_finetune_job,
-    fetch_active_jobs_by_document_id,
-)
-
-from .model_evaluation import (
-    create_model_evaluation,
-    fetch_active_model_evals,
-    fetch_by_eval_id,
-    fetch_eval_by_doc_id,
-    fetch_top_model_by_doc_id,
-    update_model_eval,
-)
-
 from .onboarding import onboard_project
 
 from .user_project import (
