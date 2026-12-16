@@ -1,6 +1,6 @@
 # Module: Assistants & Threads
 
-OpenAI assistants and thread results. The Responses API and OpenAI conversations were removed (`openai_conversation` is dropped in migration 095). No deep-dive doc yet.
+OpenAI assistants and thread results. The Responses API and OpenAI conversations were removed (`openai_conversation` is dropped in migration 097). No deep-dive doc yet.
 
 All paths relative to `backend/app/`.
 
