@@ -27,10 +27,6 @@ SENTINEL = object()
             "app.services.collections.delete_collection.execute_job",
         ),
         (
-            "run_evaluation_batch_submission",
-            "app.services.evaluations.batch_job.execute_evaluation_batch_submission",
-        ),
-        (
             "run_prompt_improvement",
             "app.services.evaluations.prompt_improvement.execute_prompt_improvement",
         ),

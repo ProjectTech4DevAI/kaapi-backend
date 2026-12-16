@@ -1,113 +1,29 @@
-"""Evaluation run API routes."""
+"""Evaluation run read API routes; run creation and prompt improvement live in v2."""
 
 import logging
 from typing import Annotated
-from uuid import UUID
 
-from asgi_correlation_id import correlation_id
 from fastapi import (
     APIRouter,
-    Body,
     Depends,
     HTTPException,
     Query,
 )
 
 from app.api.deps import AuthContextDep, SessionDep
-from app.api.docs.evaluation.examples import (
-    EVALUATION_CREATE_EXAMPLES,
-    EVALUATION_IMPROVE_PROMPT_EXAMPLES,
-)
-from app.api.openapi_docs import request_examples
 from app.api.permissions import Permission, require_permission
-from app.core.rate_monitor import monitor_rate
 from app.crud.evaluations import list_evaluation_runs as list_evaluation_runs_crud
 from app.crud.evaluations.core import group_traces_by_question_id
-from app.models.evaluation import (
-    EvaluationRunPublic,
-    ImprovePromptRequest,
-    RunModeEnum,
-)
-from app.models.llm.response import LLMJobImmediatePublic
-from app.services.evaluations import (
-    get_evaluation_with_scores,
-    start_prompt_improvement_job,
-    validate_and_start_batch_evaluation,
-    validate_and_start_fast_evaluation,
-)
+from app.models.evaluation import EvaluationRunPublic
+from app.services.evaluations import get_evaluation_with_scores
 from app.utils import (
     APIResponse,
     load_description,
-    validate_callback_url,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/evaluations", tags=["Evaluation"])
-
-
-@router.post(
-    "",
-    description=load_description("evaluation/create_evaluation.md"),
-    openapi_extra=request_examples(EVALUATION_CREATE_EXAMPLES),
-    response_model=APIResponse[EvaluationRunPublic],
-    dependencies=[
-        Depends(require_permission(Permission.REQUIRE_PROJECT)),
-        Depends(monitor_rate("evaluations")),
-    ],
-)
-def evaluate(
-    session: SessionDep,
-    auth_context: AuthContextDep,
-    dataset_id: int = Body(..., description="ID of the evaluation dataset"),
-    experiment_name: str = Body(
-        ..., description="Name for this evaluation experiment/run"
-    ),
-    config_id: UUID = Body(..., description="Stored config ID"),
-    config_version: int = Body(..., ge=1, description="Stored config version"),
-    run_mode: RunModeEnum = Body(
-        default=RunModeEnum.FAST,
-        description="Execution mode: 'batch' or 'fast'. Omit to default to 'fast'.",
-    ),
-) -> APIResponse[EvaluationRunPublic]:
-    """Start an evaluation run."""
-    logger.info(
-        f"[evaluate] Starting evaluation | run_mode={run_mode.value} | "
-        f"experiment_name={experiment_name} | dataset_id={dataset_id} | "
-        f"org_id={auth_context.organization_.id} | "
-        f"project_id={auth_context.project_.id}"
-    )
-
-    if run_mode == RunModeEnum.FAST:
-        eval_run = validate_and_start_fast_evaluation(
-            session=session,
-            dataset_id=dataset_id,
-            run_name=experiment_name,
-            config_id=config_id,
-            config_version=config_version,
-            organization_id=auth_context.organization_.id,
-            project_id=auth_context.project_.id,
-            trace_id=correlation_id.get() or "N/A",
-        )
-        return APIResponse.success_response(data=eval_run)
-
-    eval_run = validate_and_start_batch_evaluation(
-        session=session,
-        dataset_id=dataset_id,
-        experiment_name=experiment_name,
-        config_id=config_id,
-        config_version=config_version,
-        organization_id=auth_context.organization_.id,
-        project_id=auth_context.project_.id,
-    )
-
-    if eval_run.status == "failed":
-        return APIResponse.failure_response(
-            error=eval_run.error_message or "Evaluation failed to start",
-            data=eval_run,
-        )
-
-    return APIResponse.success_response(data=eval_run)
 
 
 @router.get(
@@ -212,49 +128,3 @@ def get_evaluation_run_status(
     if error:
         return APIResponse.failure_response(error=error, data=eval_run)
     return APIResponse.success_response(data=eval_run)
-
-
-@router.post(
-    "/{evaluation_id}/improve-prompt",
-    description=load_description("evaluation/improve_prompt.md"),
-    openapi_extra=request_examples(EVALUATION_IMPROVE_PROMPT_EXAMPLES),
-    response_model=APIResponse[LLMJobImmediatePublic],
-    status_code=202,
-    dependencies=[Depends(require_permission(Permission.REQUIRE_PROJECT))],
-)
-def improve_evaluation_prompt(
-    evaluation_id: int,
-    session: SessionDep,
-    auth_context: AuthContextDep,
-    request: ImprovePromptRequest,
-) -> APIResponse[LLMJobImmediatePublic]:
-    """Enqueue an AI prompt-improvement job for a completed evaluation run."""
-    logger.info(
-        f"[improve_evaluation_prompt] Starting | evaluation_id={evaluation_id} "
-        f"org_id={auth_context.organization_.id} project_id={auth_context.project_.id}"
-    )
-
-    # No global ValueError handler exists, so map the SSRF guard's ValueError to
-    # a 422 here rather than letting it surface as a 500.
-    try:
-        validate_callback_url(str(request.callback_url))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=f"invalid_callback_url: {exc}")
-
-    job = start_prompt_improvement_job(
-        session=session,
-        evaluation_id=evaluation_id,
-        organization_id=auth_context.organization_.id,
-        project_id=auth_context.project_.id,
-        callback_url=str(request.callback_url),
-    )
-
-    return APIResponse.success_response(
-        data=LLMJobImmediatePublic(
-            job_id=job.id,
-            status=job.status.value,
-            message="Prompt improvement is running; the result will be delivered to your callback_url.",
-            job_inserted_at=job.inserted_at,
-            job_updated_at=job.updated_at,
-        )
-    )

@@ -148,25 +148,6 @@ def start_delete_collection_job(
     return task_id
 
 
-def start_evaluation_batch_submission(
-    project_id: int, job_id: str, trace_id: str = "N/A", **kwargs
-) -> str:
-    from app.celery.tasks.job_execution import run_evaluation_batch_submission
-
-    task_id = run_evaluation_batch_submission.apply_async(
-        kwargs={
-            "project_id": project_id,
-            "job_id": job_id,
-            "trace_id": trace_id,
-            **kwargs,
-        }
-    ).id
-    logger.info(
-        f"[start_evaluation_batch_submission] Started job {job_id} with Celery task {task_id}"
-    )
-    return task_id
-
-
 def start_prompt_improvement(
     project_id: int, job_id: str, trace_id: str = "N/A", **kwargs
 ) -> str:

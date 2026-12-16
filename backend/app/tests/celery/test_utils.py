@@ -33,12 +33,6 @@ JOB_KWARGS = {"project_id": 1, "job_id": "job-1", "trace_id": "trace-1"}
             JOB_KWARGS,
         ),
         (
-            "start_evaluation_batch_submission",
-            "run_evaluation_batch_submission",
-            JOB_KWARGS,
-            JOB_KWARGS,
-        ),
-        (
             "start_prompt_improvement",
             "run_prompt_improvement",
             JOB_KWARGS,

@@ -5,7 +5,8 @@ This module handles:
 1. Creating dataset runs in Langfuse
 2. Creating traces for each evaluation item
 3. Uploading results to Langfuse for visualization
-4. Fetching trace scores from Langfuse for results
+4. Reading items of legacy Langfuse-backed datasets
+5. Fetching trace scores from Langfuse for results
 """
 
 import logging
@@ -20,7 +21,6 @@ from app.crud.evaluations.merge import compute_summary_scores
 from app.crud.evaluations.score import (
     COSINE_SCORE_COMMENT,
     COSINE_SCORE_NAME,
-    DEFAULT_CATEGORY,
     EvaluationScore,
 )
 from app.models.evaluation import TraceData, TraceScore
@@ -308,105 +308,42 @@ def update_traces_with_cosine_scores(
     return failed_trace_ids
 
 
-def upload_dataset_to_langfuse(
-    langfuse: Langfuse,
-    items: list[dict[str, str]],
-    dataset_name: str,
-    duplication_factor: int,
-) -> tuple[str, int]:
+def fetch_dataset_items(langfuse: Langfuse, dataset_name: str) -> list[dict[str, Any]]:
     """
-    Upload a dataset to Langfuse from pre-parsed items.
+    Fetch all items from a Langfuse dataset.
 
     Args:
         langfuse: Configured Langfuse client
-        items: List of dicts with 'question' and 'answer' keys (already validated)
-        dataset_name: Name for the dataset in Langfuse
-        duplication_factor: Number of times to duplicate each item
+        dataset_name: Name of the dataset to fetch
 
     Returns:
-        Tuple of (langfuse_dataset_id, total_items_uploaded)
+        List of dataset items with input and expected_output
 
     Raises:
-        Exception: If Langfuse operations fail
+        ValueError: If dataset not found or empty
     """
-    logger.info(
-        f"[upload_dataset_to_langfuse] Uploading dataset to Langfuse | "
-        f"dataset={dataset_name} | items={len(items)} | "
-        f"duplication_factor={duplication_factor}"
-    )
-
-    def upload_item(item: dict[str, str], duplicate_num: int, question_id: str) -> bool:
-        try:
-            metadata = {
-                "original_question": item["question"],
-                "duplicate_number": duplicate_num + 1,
-                "duplication_factor": duplication_factor,
-                "question_id": question_id,
-            }
-            if "category" in item:
-                metadata["category"] = item["category"] or DEFAULT_CATEGORY
-            langfuse.create_dataset_item(
-                dataset_name=dataset_name,
-                input={"question": item["question"]},
-                expected_output={"answer": item["answer"]},
-                metadata=metadata,
-            )
-            return True
-        except Exception as e:
-            logger.warning(
-                f"[upload_dataset_to_langfuse] Failed to upload item | "
-                f"duplicate={duplicate_num + 1} | "
-                f"question={item['question'][:50]}... | {format_langfuse_error(e)}"
-            )
-            return False
-
     try:
-        # Create or get dataset in Langfuse
-        dataset = langfuse.create_dataset(name=dataset_name)
-
-        # Generate question_id for each unique question before duplication
-        # All duplicates of the same question share the same question_id
-        # Using 1-based integer IDs for easier sorting and grouping
-        upload_tasks = []
-        for idx, item in enumerate(items, start=1):
-            question_id = idx
-            for duplicate_num in range(duplication_factor):
-                upload_tasks.append((item, duplicate_num, question_id))
-
-        # Upload items concurrently using ThreadPoolExecutor
-        total_uploaded = 0
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            # Submit all upload tasks and collect the futures
-            futures = []
-            for item, dup_num, question_id in upload_tasks:
-                future = executor.submit(upload_item, item, dup_num, question_id)
-                futures.append(future)
-
-            for future in as_completed(futures):
-                upload_successful = future.result()
-                if upload_successful:
-                    total_uploaded += 1
-
-        # Final flush to ensure all items are uploaded
-        langfuse.flush()
-
-        langfuse_dataset_id = dataset.id
-
-        logger.info(
-            f"[upload_dataset_to_langfuse] Successfully uploaded to Langfuse | "
-            f"items={total_uploaded} | dataset={dataset_name} | "
-            f"id={langfuse_dataset_id}"
-        )
-
-        return langfuse_dataset_id, total_uploaded
-
+        dataset = langfuse.get_dataset(dataset_name)
     except Exception as e:
-        logger.error(
-            f"[upload_dataset_to_langfuse] Failed to upload dataset to Langfuse | "
-            f"dataset={dataset_name} | {format_langfuse_error(e)}",
-            exc_info=True,
+        logger.warning(
+            f"[fetch_dataset_items] Failed to fetch dataset | dataset={dataset_name} | {e}"
         )
-        raise
+        raise ValueError(f"Dataset '{dataset_name}' not found: {e}")
+
+    if not dataset.items:
+        raise ValueError(f"Dataset '{dataset_name}' is empty")
+
+    items = []
+    for item in dataset.items:
+        items.append(
+            {
+                "id": item.id,
+                "input": item.input,
+                "expected_output": item.expected_output,
+                "metadata": item.metadata if hasattr(item, "metadata") else {},
+            }
+        )
+    return items
 
 
 def fetch_trace_scores_from_langfuse(
