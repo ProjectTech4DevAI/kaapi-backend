@@ -42,7 +42,7 @@ many chunk tasks fired at once) and the TTS evaluation tasks (`run_tts_batch_sub
 `run_tts_sync_generation` — one long-running task per Sarvam/ElevenLabs model — and
 `run_tts_result_processing`, which downloads, converts and uploads a whole Gemini batch) use
 `queue="evaluations"`.
-Everything else uses `queue="default"`. Don't move other eval-adjacent tasks (e.g. `run_evaluation_batch_submission`,
+Everything else uses `queue="default"`. Don't move other eval-adjacent tasks (e.g. `run_prompt_improvement`,
 `send_eval_completion_notification`) onto `evaluations` — they're one-shot/fire-and-forget, no
 burstiness to isolate.
 
@@ -53,7 +53,7 @@ the bands already in use (see the `job_execution.py` module docstring):
 |---|---|---|
 | `9` | `default` | User-blocking, interactive — LLM call / chain / response jobs |
 | `9` | `evaluations` | Fast evaluation chunk/aggregate (top band of this queue; new eval tasks pick a lower band) |
-| `2` | `default` | Default — doctransform, collections, assessment |
+| `2` | `default` | Default — collections, assessment |
 | `2` | `evaluations` | STT evaluation (batch submission, metric computation) and TTS evaluation (batch submission, sync generation, result processing) — below fast eval |
 | `1` | `default` | Notifications and other fire-and-forget background work |
 

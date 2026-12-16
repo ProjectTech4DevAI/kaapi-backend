@@ -4,63 +4,43 @@ import logging
 from typing import cast
 from uuid import UUID
 
-from asgi_correlation_id import correlation_id
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
-from app.celery.utils import start_evaluation_batch_submission
 from app.core.cloud.storage import get_cloud_storage
 from app.core.storage_utils import load_json_from_object_store
 from app.crud.evaluations import (
     EvaluationScore,
     fetch_trace_scores_from_langfuse,
-    get_dataset_by_id,
     get_evaluation_run_by_id,
     merge_scores_step_forward,
-    resolve_evaluation_config,
     save_score,
-    sort_traces_by_question_id,
 )
 from app.crud.evaluations import (
     create_evaluation_run as _create_evaluation_run,
 )
-from app.crud.evaluations.core import update_evaluation_run
 from app.crud.evaluations.merge import apply_cosine_breakdown
 from app.crud.evaluations.score import (
     CategoryMetrics,
 )
 from app.models.evaluation import (
     EvaluationRun,
-    EvaluationRunUpdate,
     RunModeEnum,
     TraceData,
 )
-from app.models.llm.constants import CompletionType
-from app.services.llm.providers import LLMProvider
 from app.utils import get_langfuse_client
 
 logger = logging.getLogger(__name__)
 
 # Error code surfaced in HTTPException.detail when a run_name collides with the
-# (organization_id, project_id, run_name) unique constraint. Shared by the batch
-# and fast paths so both return an identical 409 contract.
+# (organization_id, project_id, run_name) unique constraint.
 ERR_RUN_NAME_ALREADY_EXISTS = "run_name_already_exists"
 
 # Name of the (organization_id, project_id, run_name) unique constraint on
 # evaluation_run. Used to distinguish a run_name collision (-> 409) from any
 # other IntegrityError (e.g. FK violations), which must not be masked.
 _RUN_NAME_UNIQUE_CONSTRAINT = "uq_evaluation_run_org_project_run_name"
-
-# Providers whose configs can run through the async batch evaluation path.
-# Mirrors app.services.assessment.service._SUPPORTED_BATCH_PROVIDERS — the
-# native variants forward raw params but still submit via the same batch API.
-_SUPPORTED_BATCH_PROVIDERS = {
-    LLMProvider.OPENAI,
-    LLMProvider.OPENAI_NATIVE,
-    LLMProvider.GOOGLE_AISTUDIO,
-    LLMProvider.GOOGLE_AISTUDIO_NATIVE,
-}
 
 
 def _is_run_name_conflict(error: IntegrityError) -> bool:
@@ -85,7 +65,7 @@ def create_evaluation_run(
     config_version: int,
     organization_id: int,
     project_id: int,
-    run_mode: RunModeEnum = RunModeEnum.BATCH,
+    run_mode: RunModeEnum = RunModeEnum.FAST,
     is_judge_run: bool = False,
     callback_url: str | None = None,
     duplication_factor: int | None = None,
@@ -98,10 +78,6 @@ def create_evaluation_run(
     The (organization_id, project_id, run_name) unique constraint guards against
     double-click / client-retry races; on collision we roll back and raise 409 if
     the run_name already exists for this organization and project.
-
-    The v2-only params (is_judge_run, callback_url, duplication_factor, total_items,
-    status) are passed straight through and default to the v1 no-op values, so
-    existing batch callers need no change.
     """
     try:
         return _create_evaluation_run(
@@ -222,157 +198,6 @@ def _attach_category_metrics(
         return score
     score["category_metrics"] = _compute_category_metrics(traces)
     return score
-
-
-def validate_and_start_batch_evaluation(
-    session: Session,
-    dataset_id: int,
-    experiment_name: str,
-    config_id: UUID,
-    config_version: int,
-    organization_id: int,
-    project_id: int,
-) -> EvaluationRun:
-    """
-    Start an evaluation run.
-
-    Steps:
-    1. Validate dataset exists and has Langfuse ID
-    2. Resolve config from stored config management
-    3. Check the config provider is supported for batch evaluation
-    4. Check the config type is 'text'
-    5. Create evaluation run record
-    6. Start batch processing
-
-    Args:
-        session: Database session
-        dataset_id: ID of the evaluation dataset
-        experiment_name: Name for this evaluation experiment/run
-        config_id: UUID of the stored config
-        config_version: Version number of the config
-        organization_id: Organization ID
-        project_id: Project ID
-
-    Returns:
-        EvaluationRun instance
-
-    Raises:
-        HTTPException: If dataset not found, config invalid, or evaluation fails to start
-    """
-    logger.info(
-        f"[validate_and_start_batch_evaluation] Starting evaluation | experiment_name={experiment_name} | "
-        f"dataset_id={dataset_id} | "
-        f"org_id={organization_id} | "
-        f"config_id={config_id} | "
-        f"config_version={config_version}"
-    )
-
-    # Step 1: Fetch dataset from database
-    dataset = get_dataset_by_id(
-        session=session,
-        dataset_id=dataset_id,
-        organization_id=organization_id,
-        project_id=project_id,
-    )
-
-    if not dataset:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Dataset {dataset_id} not found or not accessible to this "
-            f"organization/project",
-        )
-
-    logger.info(
-        f"[validate_and_start_batch_evaluation] Found dataset | id={dataset.id} | name={dataset.name} | "
-        f"object_store_url={'present' if dataset.object_store_url else 'None'} | "
-        f"langfuse_id={dataset.langfuse_dataset_id}"
-    )
-
-    if not dataset.langfuse_dataset_id:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Dataset {dataset_id} does not have a Langfuse dataset ID. "
-            "Please ensure Langfuse credentials were configured when the dataset was created.",
-        )
-
-    # Step 2: Resolve config from stored config management
-    config, error = resolve_evaluation_config(
-        session=session,
-        config_id=config_id,
-        config_version=config_version,
-        project_id=project_id,
-    )
-    if error or config is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Failed to resolve config from stored config: {error}",
-        )
-    elif config.completion.provider not in _SUPPORTED_BATCH_PROVIDERS:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Provider '{config.completion.provider}' is not supported for "
-                f"evaluation configs. Supported providers: "
-                f"{sorted(_SUPPORTED_BATCH_PROVIDERS)}"
-            ),
-        )
-
-    if config.completion.type != CompletionType.TEXT:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Config type '{config.completion.type}' is not supported for "
-                f"evaluation configs. Only '{CompletionType.TEXT.value}' type is supported."
-            ),
-        )
-
-    logger.info(
-        "[validate_and_start_batch_evaluation] Successfully resolved config from config management"
-    )
-
-    # Step 3: Create EvaluationRun record with config references
-    eval_run = create_evaluation_run(
-        session=session,
-        run_name=experiment_name,
-        dataset_name=dataset.name,
-        dataset_id=dataset_id,
-        config_id=config_id,
-        config_version=config_version,
-        organization_id=organization_id,
-        project_id=project_id,
-        log_context="validate_and_start_batch_evaluation",
-    )
-
-    # Step 4: Queue the batch submission for asynchronous processing
-    trace_id = correlation_id.get() or "N/A"
-    try:
-        celery_task_id = start_evaluation_batch_submission(
-            project_id=project_id,
-            job_id=str(eval_run.id),
-            trace_id=trace_id,
-            organization_id=organization_id,
-            config_id=str(config_id),
-            config_version=config_version,
-        )
-        logger.info(
-            f"[validate_and_start_batch_evaluation] Batch submission queued | "
-            f"run_id={eval_run.id} | celery_task_id={celery_task_id}"
-        )
-        return eval_run
-    except Exception as e:
-        logger.error(
-            f"[validate_and_start_batch_evaluation] Failed to queue batch submission | run_id={eval_run.id} | {e}",
-            exc_info=True,
-        )
-        eval_run = update_evaluation_run(
-            session=session,
-            eval_run=eval_run,
-            update=EvaluationRunUpdate(
-                status="failed",
-                error_message=f"Failed to queue batch submission: {e}",
-            ),
-        )
-        return eval_run
 
 
 def _load_cached_traces(

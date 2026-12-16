@@ -13,8 +13,6 @@ if TYPE_CHECKING:
     from .assistants import Assistant
     from .collection import Collection
     from .credentials import Credential
-    from .fine_tuning import FineTuning
-    from .openai_conversation import OpenAIConversation
     from .organization import Organization
 
 
@@ -121,12 +119,6 @@ class Project(ProjectBase, table=True):
     )
     organization: Optional["Organization"] = Relationship(back_populates="project")
     collections: list["Collection"] = Relationship(
-        back_populates="project", cascade_delete=True
-    )
-    fine_tuning: list["FineTuning"] = Relationship(
-        back_populates="project", cascade_delete=True
-    )
-    openai_conversations: list["OpenAIConversation"] = Relationship(
         back_populates="project", cascade_delete=True
     )
 

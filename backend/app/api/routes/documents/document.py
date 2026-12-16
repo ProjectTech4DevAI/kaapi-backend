@@ -7,7 +7,6 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
-    Form,
     Query,
     UploadFile,
 )
@@ -23,8 +22,6 @@ from app.models import (
     TransformedDocumentPublic,
     DocumentUploadResponse,
     Message,
-    TransformationJobInfo,
-    DocTransformationJobPublic,
 )
 from app.core.cloud import get_cloud_storage
 from app.services.documents.constants import (
@@ -33,7 +30,6 @@ from app.services.documents.constants import (
 )
 from app.services.documents.helpers import (
     calculate_file_size,
-    schedule_transformation,
     validate_upload,
     build_document_schema,
     build_document_schemas,
@@ -41,31 +37,11 @@ from app.services.documents.helpers import (
 from app.utils import (
     APIResponse,
     load_description,
-    validate_callback_url,
 )
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["Documents"])
-doctransformation_callback_router = APIRouter()
-
-
-@doctransformation_callback_router.post(
-    "{$callback_url}",
-    name="doctransformation_callback",
-)
-def doctransformation_callback_notification(
-    body: APIResponse[DocTransformationJobPublic],
-):
-    """
-    Callback endpoint specification for document transformation.
-
-    The callback will receive:
-    - On success: APIResponse with success=True and data containing DocTransformationJobPublic
-    - On failure: APIResponse with success=False and error message
-    - metadata field will always be included if provided in the request
-    """
-    ...
 
 
 @router.get(
@@ -114,36 +90,17 @@ def list_docs(
     "",
     description=load_description("documents/upload.md"),
     response_model=APIResponse[DocumentUploadResponse],
-    callbacks=doctransformation_callback_router.routes,
     dependencies=[Depends(require_permission(Permission.REQUIRE_PROJECT))],
 )
 async def upload_doc(
     session: SessionDep,
     current_user: AuthContextDep,
     src: UploadFile = File(...),
-    target_format: str
-    | None = Form(
-        None,
-        description="Desired output format for the uploaded document",
-    ),
-    transformer: str
-    | None = Form(
-        None, description="Name of the transformer to apply when converting."
-    ),
-    callback_url: str
-    | None = Form(None, description="URL to call to report doc transformation status"),
 ) -> APIResponse[DocumentUploadResponse]:
-    if callback_url:
-        validate_callback_url(callback_url)
-
     if src.filename is None:
         raise HTTPException(status_code=400, detail="Uploaded file has no filename")
 
-    source_format, actual_transformer = validate_upload(
-        src=src,
-        target_format=target_format,
-        transformer=transformer,
-    )
+    validate_upload(src=src)
 
     file_size_kb = calculate_file_size(src)
     file_size_mb = file_size_kb / 1024
@@ -173,16 +130,6 @@ async def upload_doc(
     )
     source_document = crud.update(document)
 
-    job_info: TransformationJobInfo | None = schedule_transformation(
-        session=session,
-        project_id=current_user.project_.id,
-        source_format=source_format,
-        target_format=target_format,
-        actual_transformer=actual_transformer,
-        source_document_id=source_document.id,
-        callback_url=callback_url,
-    )
-
     document_schema = DocumentPublic.model_validate(
         source_document, from_attributes=True
     )
@@ -190,10 +137,7 @@ async def upload_doc(
         source_document.object_store_url
     )
 
-    response = DocumentUploadResponse(
-        **document_schema.model_dump(),
-        transformation_job=job_info,
-    )
+    response = DocumentUploadResponse(**document_schema.model_dump())
     return APIResponse[DocumentUploadResponse].success_response(response)
 
 

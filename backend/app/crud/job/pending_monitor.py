@@ -13,10 +13,6 @@ from sqlalchemy.orm.attributes import InstrumentedAttribute
 from sqlmodel import Session, select
 
 from app.models.collection_job import CollectionJob, CollectionJobStatus
-from app.models.doc_transformation_job import (
-    DocTransformationJob,
-    TransformationStatus,
-)
 from app.models.job import Job, JobStatus
 
 MAX_IDS = 100
@@ -151,38 +147,10 @@ def count_stale_pending_collection_jobs(
     }
 
 
-def count_stale_pending_doc_transformation_jobs(
-    session: Session,
-    *,
-    lower_cutoff: datetime,
-    upper_cutoff: datetime,
-) -> StalePendingResult:
-    """Count DocTransformationJob rows pending inside the window."""
-    conditions = (
-        DocTransformationJob.status == TransformationStatus.PENDING,
-        DocTransformationJob.inserted_at <= upper_cutoff,
-        DocTransformationJob.inserted_at >= lower_cutoff,
-    )
-    stale_count, oldest_at = _count_and_oldest(
-        session, DocTransformationJob, DocTransformationJob.inserted_at, conditions
-    )
-    ids = _sample_ids(
-        session, DocTransformationJob, DocTransformationJob.inserted_at, conditions
-    )
-    return {
-        "stale_count": stale_count,
-        "oldest_at": oldest_at,
-        "groups": [],
-        "ids": ids,
-        "ids_truncated": stale_count > len(ids),
-    }
-
-
 __all__ = [
     "MAX_IDS",
     "StaleGroup",
     "StalePendingResult",
     "count_stale_pending_collection_jobs",
-    "count_stale_pending_doc_transformation_jobs",
     "count_stale_llm_pending_jobs",
 ]
