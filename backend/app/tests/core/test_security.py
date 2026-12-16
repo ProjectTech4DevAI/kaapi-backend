@@ -327,6 +327,22 @@ class TestAPIKeyManager:
 
         assert auth_context is None
 
+    def test_verify_database_error_is_503(self, db: Session, monkeypatch):
+        """A database failure is a 503 to retry, not a rejected key."""
+        from sqlalchemy.exc import OperationalError
+
+        api_key = create_test_api_key(db)
+
+        def _fail(*_args, **_kwargs):
+            raise OperationalError("SELECT", {}, Exception("db down"))
+
+        monkeypatch.setattr(db, "exec", _fail)
+
+        with pytest.raises(HTTPException) as exc_info:
+            APIKeyManager.verify(db, api_key.key)
+
+        assert exc_info.value.status_code == 503
+
     def test_verify_malformed_key(self, db: Session):
         """Test verifying with malformed key format."""
         malformed_keys = [
