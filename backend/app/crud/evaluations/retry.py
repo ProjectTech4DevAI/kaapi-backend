@@ -1,7 +1,7 @@
 """Retry policies for synchronous evaluation stages.
 
-Embeddings/judge retry on exceptions; generation retries on `retryable`, since
-`execute_llm_call` returns failures instead of raising.
+Embeddings/judge retry on exceptions. Generation retries per chunk in waves
+(`RETRY_WAVE_DELAYS_SECONDS`), since a provider outage outlasts per-row backoff.
 """
 
 import logging
@@ -10,20 +10,19 @@ from typing import ParamSpec, TypeVar
 
 import openai
 from tenacity import (
-    RetryCallState,
     before_sleep_log,
     retry,
     retry_if_exception_type,
-    retry_if_result,
     stop_after_attempt,
     wait_random_exponential,
 )
 
-from app.services.llm.chain.types import BlockResult
-
 RETRY_MAX_ATTEMPTS = 3
 RETRY_BASE_DELAY_SECONDS = 1.0
 RETRY_MAX_DELAY_SECONDS = 30.0
+
+# Waits before each re-run of a chunk's retryable failed rows; 8 min total.
+RETRY_WAVE_DELAYS_SECONDS: tuple[int, ...] = (60, 120, 300)
 
 RETRYABLE_OPENAI_ERRORS: tuple[type[Exception], ...] = (
     openai.RateLimitError,
@@ -52,32 +51,4 @@ def retry_openai_call(
         stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
         before_sleep=before_sleep_log(logger, logging.INFO),
         reraise=True,
-    )
-
-
-def _is_retryable_llm_result(result: BlockResult) -> bool:
-    """True only for failures `execute_llm_call` flagged retryable."""
-    return result.error is not None and result.retryable
-
-
-def _last_llm_result(retry_state: RetryCallState) -> BlockResult:
-    """Return the final result on exhaustion; raising would kill the whole chunk."""
-    outcome = retry_state.outcome
-    if outcome is None:  # unreachable: tenacity records an attempt before calling back
-        raise RuntimeError("retry_error_callback fired with no attempt outcome")
-    return outcome.result()
-
-
-def retry_llm_call(
-    logger: logging.Logger,
-) -> Callable[[Callable[P, BlockResult]], Callable[P, BlockResult]]:
-    """Retry `execute_llm_call` results flagged `retryable`; same limits as OpenAI."""
-    return retry(
-        retry=retry_if_result(_is_retryable_llm_result),
-        wait=wait_random_exponential(
-            multiplier=RETRY_BASE_DELAY_SECONDS, max=RETRY_MAX_DELAY_SECONDS
-        ),
-        stop=stop_after_attempt(RETRY_MAX_ATTEMPTS),
-        before_sleep=before_sleep_log(logger, logging.INFO),
-        retry_error_callback=_last_llm_result,
     )
