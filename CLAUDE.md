@@ -61,7 +61,7 @@ The backend follows a layered architecture located in `backend/app/`:
   - Exception handlers and middleware
 
 - **Services** (`services/`): Business logic services
-  - Response service (`response/`): OpenAI Responses API integration, conversation management, and job execution
+  - LLM call pipeline (`llm/`), evaluations (`evaluations/`, `stt_evaluations/`, `tts_evaluations/`), documents and collections (`documents/`, `collections/`), assessment, chatbot, guardrails
 
 - **Celery** (`celery/`): Asynchronous task processing with RabbitMQ and Redis
   - Task definitions (`tasks/`)
