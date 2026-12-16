@@ -312,7 +312,7 @@ class TestLlmJobKwargsRedaction:
 
     def test_ignores_unrelated_tasks(self) -> None:
         event = self._event_with_celery_job(
-            "app.celery.tasks.job_execution.run_doctransform_job",
+            "app.celery.tasks.job_execution.run_collection_setup_job",
             {"request_data": {"query": {"input": "not an llm job"}}},
         )
 

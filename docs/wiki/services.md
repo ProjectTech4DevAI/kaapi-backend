@@ -15,7 +15,7 @@ FastAPI (backend/app/main.py, api/routes/*)
    ├── Langfuse              core/langfuse/langfuse.py (traces, scores)
    ├── Sentry                core/telemetry/sentry/ (init.py, filters.py)
    └── Providers
-         ├── OpenAI    (llm calls, embeddings, batch, vector stores, responses API)
+         ├── OpenAI    (llm calls, embeddings, batch, vector stores)
          ├── Gemini    (llm calls, batch: core/batch/gemini.py)
          └── Anthropic (core/batch/anthropic.py)
 ```

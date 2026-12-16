@@ -1,4 +1,4 @@
-"""Periodic evaluation maintenance: polling, fast-eval barriers, iteration resumes."""
+"""Periodic evaluation maintenance: STT/TTS polling, fast-eval barriers, iteration resumes."""
 
 import asyncio
 import logging
@@ -19,7 +19,6 @@ from app.crud.evaluations.iteration import (
     list_processing_evaluation_iteration_runs,
     update_evaluation_iteration_run,
 )
-from app.crud.evaluations.processing import poll_all_pending_evaluations
 from app.models import EvaluationRun, EvaluationRunUpdate
 from app.models.evaluation import RunModeEnum
 from app.models.evaluation_iteration import EvaluationIterationRunUpdate
@@ -158,10 +157,8 @@ def dispatch_pending_evaluation_iteration_resumes(session: Session) -> dict[str,
 
 
 async def process_all_pending_evaluations(session: Session) -> dict[str, Any]:
-    """Poll text/STT/TTS evaluations, then run the fast-eval barrier and iteration resumes."""
+    """Poll STT/TTS evaluations, then run the fast-eval barrier and iteration resumes."""
     try:
-        text_summary = await poll_all_pending_evaluations(session=session)
-
         from app.crud.stt_evaluations import poll_all_pending_stt_evaluations
         from app.crud.tts_evaluations import poll_all_pending_tts_evaluations
 
@@ -172,24 +169,12 @@ async def process_all_pending_evaluations(session: Session) -> dict[str, Any]:
             session=session
         )
 
-        total_processed = (
-            text_summary["processed"]
-            + stt_summary["processed"]
-            + tts_summary["processed"]
-        )
-        total_failed = (
-            text_summary["failed"] + stt_summary["failed"] + tts_summary["failed"]
-        )
+        total_processed = stt_summary["processed"] + tts_summary["processed"]
+        total_failed = stt_summary["failed"] + tts_summary["failed"]
         total_still_processing = (
-            text_summary["still_processing"]
-            + stt_summary["still_processing"]
-            + tts_summary["still_processing"]
+            stt_summary["still_processing"] + tts_summary["still_processing"]
         )
-        all_details = (
-            text_summary.get("details", [])
-            + stt_summary.get("details", [])
-            + tts_summary.get("details", [])
-        )
+        all_details = stt_summary.get("details", []) + tts_summary.get("details", [])
 
         return {
             "status": "success",

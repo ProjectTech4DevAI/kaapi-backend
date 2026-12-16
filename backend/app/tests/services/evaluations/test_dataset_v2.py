@@ -1,10 +1,9 @@
-"""Tests for the Langfuse-free dataset upload service (`upload_dataset(use_langfuse=False)`).
+"""Tests for the Langfuse-free dataset upload service (`upload_dataset`).
 
 Covers the v2 upload slice of the three-metric SRD
 (docs/srd-three-metric-evaluation-verdict.md, FR-19/FR-20):
 
-- FR-19: creates the `evaluation_dataset` row with `langfuse_dataset_id` null and
-  never touches the Langfuse client.
+- FR-19: creates the `evaluation_dataset` row with `langfuse_dataset_id` null.
 - FR-20: stores only the original rows (no physical duplication) and records the
   original/total counts and stored duplication factor.
 
@@ -34,10 +33,10 @@ _CSV = b"question,answer\nQ0?,A0\nQ1?,A1\nQ2?,A2\nQ3?,A3\n"  # 4 original rows
 
 
 class TestUploadDatasetV2:
-    def test_creates_langfuse_free_row_without_calling_langfuse(
+    def test_creates_langfuse_free_row(
         self, db: Session, user_api_key: TestAuthContext
     ) -> None:
-        """FR-19: row has null langfuse id; no Langfuse client/upload is called."""
+        """FR-19: row has null langfuse id and points at the stored CSV."""
         name = f"v2-upload-{random_lower_string()}"
         with (
             patch(f"{_DATASET}.get_cloud_storage", return_value=MagicMock()),
@@ -45,8 +44,6 @@ class TestUploadDatasetV2:
                 f"{_DATASET}.upload_csv_to_object_store",
                 return_value="s3://bucket/datasets/v2.csv",
             ),
-            patch(f"{_DATASET}.get_langfuse_client") as mock_langfuse_client,
-            patch(f"{_DATASET}.upload_dataset_to_langfuse") as mock_langfuse_upload,
         ):
             dataset = upload_dataset(
                 session=db,
@@ -56,11 +53,7 @@ class TestUploadDatasetV2:
                 duplication_factor=5,
                 organization_id=user_api_key.organization_id,
                 project_id=user_api_key.project_id,
-                use_langfuse=False,
             )
-
-        mock_langfuse_client.assert_not_called()
-        mock_langfuse_upload.assert_not_called()
 
         persisted = db.get(EvaluationDataset, dataset.id)
         assert persisted is not None
@@ -78,8 +71,6 @@ class TestUploadDatasetV2:
                 f"{_DATASET}.upload_csv_to_object_store",
                 return_value="s3://bucket/datasets/v2.csv",
             ) as mock_upload,
-            patch(f"{_DATASET}.get_langfuse_client"),
-            patch(f"{_DATASET}.upload_dataset_to_langfuse"),
         ):
             dataset = upload_dataset(
                 session=db,
@@ -89,7 +80,6 @@ class TestUploadDatasetV2:
                 duplication_factor=5,
                 organization_id=user_api_key.organization_id,
                 project_id=user_api_key.project_id,
-                use_langfuse=False,
             )
 
         # The bytes handed to S3 are the original rows, not a duplicated payload.
@@ -105,11 +95,10 @@ class TestUploadDatasetV2:
     def test_object_store_returns_no_url_raises_500(
         self, db: Session, user_api_key: TestAuthContext
     ) -> None:
-        """S3 is the sole source in v2, so a missing url is fatal (no Langfuse fallback)."""
+        """S3 is the sole copy of the items, so a missing url is fatal."""
         with (
             patch(f"{_DATASET}.get_cloud_storage", return_value=MagicMock()),
             patch(f"{_DATASET}.upload_csv_to_object_store", return_value=None),
-            patch(f"{_DATASET}.get_langfuse_client"),
         ):
             with pytest.raises(HTTPException) as exc:
                 upload_dataset(
@@ -120,7 +109,30 @@ class TestUploadDatasetV2:
                     duplication_factor=2,
                     organization_id=user_api_key.organization_id,
                     project_id=user_api_key.project_id,
-                    use_langfuse=False,
+                )
+
+        assert exc.value.status_code == 500
+
+    def test_object_store_exception_raises_500(
+        self, db: Session, user_api_key: TestAuthContext
+    ) -> None:
+        """A storage error is surfaced as a 500, never a dataset row without a CSV."""
+        with (
+            patch(f"{_DATASET}.get_cloud_storage", return_value=MagicMock()),
+            patch(
+                f"{_DATASET}.upload_csv_to_object_store",
+                side_effect=RuntimeError("s3 down"),
+            ),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                upload_dataset(
+                    session=db,
+                    csv_content=_CSV,
+                    dataset_name=f"v2-s3err-{random_lower_string()}",
+                    description=None,
+                    duplication_factor=1,
+                    organization_id=user_api_key.organization_id,
+                    project_id=user_api_key.project_id,
                 )
 
         assert exc.value.status_code == 500

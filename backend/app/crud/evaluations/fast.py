@@ -488,6 +488,7 @@ def run_response_chunk(
             item=item,
         )
 
+    session.commit()
     chunk_started = time.monotonic()
     results = _run_in_pool(
         items=dataset_items_slice,

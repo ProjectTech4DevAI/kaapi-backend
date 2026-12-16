@@ -6,8 +6,10 @@ callback envelope. Nothing here raises: a missing dump degrades to a missing key
 """
 
 import logging
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
+from uuid import UUID
 
 from sqlmodel import Session
 
@@ -253,6 +255,54 @@ def finalize_result_files(
         )
 
 
+def presign_urls(
+    *, session: Session, project_id: int, assessment_id: UUID, urls: dict[str, str]
+) -> dict[str, str]:
+    """Presign each ``{kind: object_store_url}`` for one day.
+
+    A presign failure drops only that kind; storage being unavailable drops them all.
+    """
+    signed: dict[str, str] = {}
+
+    try:
+        storage = get_cloud_storage(session=session, project_id=project_id)
+    except Exception:
+        logger.error(
+            "[presign_urls] Storage unavailable, returning no urls | assessment_id=%s",
+            assessment_id,
+            exc_info=True,
+        )
+        return signed
+
+    for kind, object_store_url in urls.items():
+        try:
+            signed[kind] = storage.get_signed_url(
+                object_store_url, expires_in=SIGNED_URL_EXPIRY_SECONDS
+            )
+        except Exception:
+            logger.error(
+                "[presign_urls] Presign failed, dropping kind | "
+                "assessment_id=%s | kind=%s",
+                assessment_id,
+                kind,
+                exc_info=True,
+            )
+
+    return signed
+
+
+def recorded_file_urls(
+    result_files: Mapping[str, Mapping[str, str] | None],
+) -> dict[str, str]:
+    """``{kind: object_store_url}`` of every file recorded on ``assessment.result_files``."""
+    urls: dict[str, str] = {}
+    for kind, record in result_files.items():
+        object_store_url = (record or {}).get("object_store_url")
+        if object_store_url:
+            urls[kind] = object_store_url
+    return urls
+
+
 def presign_result_files(
     *, session: Session, assessment: Assessment
 ) -> AssessmentResultFiles:
@@ -260,37 +310,10 @@ def presign_result_files(
 
     An unset field means no such dump; a presign failure leaves just that field null.
     """
-    files: dict[str, str] = {}
-
-    try:
-        storage = get_cloud_storage(session=session, project_id=assessment.project_id)
-    except Exception:
-        logger.error(
-            "[presign_result_files] Storage unavailable, sending empty files | "
-            "assessment_id=%s",
-            assessment.id,
-            exc_info=True,
-        )
-        return AssessmentResultFiles()
-
-    for kind, record in assessment.result_files.items():
-        entry: dict[str, Any] = record or {}
-        object_store_url = entry.get("object_store_url")
-        if not object_store_url:
-            continue
-        try:
-            signed_url = storage.get_signed_url(
-                object_store_url, expires_in=SIGNED_URL_EXPIRY_SECONDS
-            )
-        except Exception:
-            logger.error(
-                "[presign_result_files] Presign failed, dropping kind | "
-                "assessment_id=%s | kind=%s",
-                assessment.id,
-                kind,
-                exc_info=True,
-            )
-            continue
-        files[kind] = signed_url
-
-    return AssessmentResultFiles.model_validate(files)
+    signed = presign_urls(
+        session=session,
+        project_id=assessment.project_id,
+        assessment_id=assessment.id,
+        urls=recorded_file_urls(assessment.result_files),
+    )
+    return AssessmentResultFiles.model_validate(signed)
