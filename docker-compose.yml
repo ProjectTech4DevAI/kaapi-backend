@@ -146,7 +146,7 @@ services:
     environment:
       REDIS_HOST: redis
       RABBITMQ_HOST: rabbitmq
-    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "default"]
+    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "default,dedup"]
 
   celery_worker_eval:
     image: "${DOCKER_IMAGE_BACKEND?Variable not set}:${TAG:-latest}"

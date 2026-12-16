@@ -22,7 +22,7 @@ from app.crud.model_config import (
     KNOWN_PROVIDERS,
     NATIVE_PROVIDER_SUFFIX,
     compute_cost_from_pricing,
-    list_active_model_pricing,
+    list_model_pricing,
 )
 from app.models.analytics import Modality
 from app.models.config.version import ConfigVersion
@@ -152,7 +152,7 @@ def _aggregate_llm_calls(
         stmt = stmt.where(LlmCall.provider == provider_filter)
 
     rows = session.exec(stmt).all()
-    pricing_by_model = list_active_model_pricing(
+    pricing_by_model = list_model_pricing(
         session,
         {
             (row.provider, row.model)

@@ -12,6 +12,7 @@ from app.tests.utils.test_data import (
     build_decision_config_blob,
     create_test_config,
     create_test_project,
+    OPENAI_DEFAULT_MODEL,
 )
 
 
@@ -29,7 +30,7 @@ def test_create_config_success(
                 "provider": "openai",
                 "type": "text",
                 "params": {
-                    "model": "gpt-4o",
+                    "model": OPENAI_DEFAULT_MODEL,
                     "temperature": 0.8,
                     "max_tokens": 2000,
                 },
@@ -58,7 +59,7 @@ def test_create_config_success(
     assert data["data"]["version"]["config_blob"]["completion"]["type"] == "text"
     assert (
         data["data"]["version"]["config_blob"]["completion"]["params"]["model"]
-        == "gpt-4o"
+        == OPENAI_DEFAULT_MODEL
     )
     assert (
         data["data"]["version"]["config_blob"]["completion"]["params"]["temperature"]
@@ -107,7 +108,7 @@ def test_create_config_duplicate_name_fails(
             "completion": {
                 "provider": "openai",
                 "type": "text",
-                "params": {"model": "gpt-4o"},
+                "params": {"model": OPENAI_DEFAULT_MODEL},
             }
         },
         "commit_message": "Initial",
@@ -576,14 +577,18 @@ def test_list_configs_with_query(
 _PRE_FILTERS = {
     "topic_relevance": {
         "provider": "openai",
-        "params": {"model": "gpt-4o", "instructions": "On topic?"},
+        "params": {"model": OPENAI_DEFAULT_MODEL, "instructions": "On topic?"},
         "stop_on_fail": True,
     }
 }
 _ASSESSMENT = {
     "provider": "openai",
     "type": "text",
-    "params": {"model": "gpt-4o", "instructions": "Grade it.", "submission": "{q}"},
+    "params": {
+        "model": OPENAI_DEFAULT_MODEL,
+        "instructions": "Grade it.",
+        "submission": "{q}",
+    },
 }
 
 
@@ -622,7 +627,7 @@ def test_create_assessment_config_needs_a_stage(
         assert "pre_filters" in errors[0]["message"]
 
 
-def _decision_blob(provider: str = "openai", model: str = "gpt-6-luna") -> dict:
+def _decision_blob(provider: str = "openai", model: str = OPENAI_DEFAULT_MODEL) -> dict:
     return build_decision_config_blob(provider=provider, model=model).model_dump(
         mode="json"
     )
@@ -630,7 +635,7 @@ def _decision_blob(provider: str = "openai", model: str = "gpt-6-luna") -> dict:
 
 @pytest.mark.parametrize(
     ("provider", "model"),
-    [("openai", "gpt-6-luna"), ("google-aistudio", "gemini-decision-1")],
+    [("openai", OPENAI_DEFAULT_MODEL), ("google-aistudio", "gemini-decision-1")],
 )
 def test_create_decision_config(
     db: Session,
@@ -669,7 +674,7 @@ def test_create_decision_config(
                 "completion": {
                     "provider": "openai",
                     "type": "text",
-                    "params": {"model": "gpt-4o"},
+                    "params": {"model": OPENAI_DEFAULT_MODEL},
                 }
             },
         ),

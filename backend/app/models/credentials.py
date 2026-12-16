@@ -67,9 +67,9 @@ class CredsCreate(SQLModel):
         }
 
     def credential_payloads(self) -> dict[str, CredentialPayload]:
-        """Provider name -> credential dict, exactly as submitted."""
+        """Provider name -> credential dict, with model defaults filled in."""
         return {
-            provider.value: payload.model_dump(exclude_unset=True)
+            provider.value: payload.model_dump(exclude_none=True)
             for provider, payload in (self.credential or {}).items()
         }
 

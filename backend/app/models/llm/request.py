@@ -344,6 +344,33 @@ class QueryParams(SQLModel):
                 }
         return data
 
+    @model_validator(mode="after")
+    def validate_input_not_empty(self) -> "QueryParams":
+        """Reject inputs that would reach the provider with no content.
+
+        Blank text is checked in execute_llm_call, after prompt_template interpolation.
+        """
+        inputs = self.input if isinstance(self.input, list) else [self.input]
+        if not inputs:
+            raise ValueError("Input must contain at least one item.")
+        for item in inputs:
+            if isinstance(item, TextInput):
+                continue
+            contents = (
+                item.content if isinstance(item.content, list) else [item.content]
+            )
+            if not contents:
+                raise ValueError(f"{item.type} input must contain at least one file.")
+            if any(not content.value.strip() for content in contents):
+                raise ValueError(f"{item.type} input value must not be empty.")
+        # prompt_template is not applied to list input, so blank-only text here stays blank.
+        if isinstance(self.input, list) and all(
+            isinstance(item, TextInput) and not item.content.value.strip()
+            for item in inputs
+        ):
+            raise ValueError("Text input must not be empty.")
+        return self
+
 
 class NativeCompletionConfig(SQLModel):
     """

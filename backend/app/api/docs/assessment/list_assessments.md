@@ -1,9 +1,8 @@
 List this project's BATCH assessments, newest first.
 
-Each row carries where the run is and what it was pinned to — status, stage, the config
-id and version, and the row count. It deliberately carries **no per-row counts or
-results**: those need the provider dump streamed back from object storage, which a list
-must not pay for. Fetch `GET /assessments/{assessment_id}` for a single run's rows.
+Each row carries run metadata only: status, stage, the config id and version, and the
+row count. It carries **no per-row results, counts or file URLs**. Fetch
+`GET /assessments/{assessment_id}` for a single run's files.
 
 **Filtering**
 
@@ -11,4 +10,7 @@ must not pay for. Fetch `GET /assessments/{assessment_id}` for a single run's ro
 - `version` — narrow further to one version of that config. Applied only with
   `config_id`; omit it for every version.
 
-`limit` defaults to 50 (max 100) and `offset` pages through.
+**Pagination**
+
+`limit` defaults to 10 (max 50); `offset` pages through. The response `metadata`
+carries `total` (rows matching the filters), `limit`, `offset` and `has_more`.
