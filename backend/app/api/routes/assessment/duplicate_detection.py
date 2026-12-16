@@ -7,7 +7,9 @@ from fastapi import APIRouter, Depends
 from app.api.deps import AuthContextDep, SessionDep
 from app.api.docs.assessment.examples import DUPLICATE_DETECTION_CREATE_EXAMPLES
 from app.api.openapi_docs import request_examples
-from app.api.permissions import Permission, require_permission
+from app.api.permissions import Permission, require_feature, require_permission
+from app.core.config import settings
+from app.core.feature_flags import FeatureFlag
 from app.models.assessment.duplicate_detection import (
     DuplicateDetectionCreate,
     DuplicateDetectionPublic,
@@ -18,6 +20,14 @@ from app.utils import APIResponse, load_description
 router = APIRouter(
     prefix="/assessments/duplicates",
     tags=["Assessment (Experimental)"],
+    dependencies=[
+        Depends(
+            require_feature(
+                FeatureFlag.DUPLICATE_DETECTION,
+                cache_seconds=settings.DEDUP_FLAG_CACHE_SECONDS,
+            )
+        )
+    ],
 )
 
 

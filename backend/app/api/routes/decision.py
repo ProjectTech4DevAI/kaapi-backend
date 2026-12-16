@@ -2,6 +2,8 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 
 from app.api.deps import AuthContextDep, SessionDep
 from app.api.docs.llm.examples import (
@@ -73,7 +75,10 @@ def decision_call(
             validate_callback_url(str(request.callback_url))
 
         # The job runs it like any LLM call; DecisionCallRequest only narrows the input.
-        llm_request = LLMCallRequest.model_validate(request.model_dump(mode="json"))
+        try:
+            llm_request = LLMCallRequest.model_validate(request.model_dump(mode="json"))
+        except ValidationError as e:
+            raise RequestValidationError(e.errors()) from e
         job_id = start_job(
             db=session,
             request=llm_request,
