@@ -1,7 +1,7 @@
 """drop openai_conversation
 
-Revision ID: 095
-Revises: 094
+Revision ID: 097
+Revises: 096
 Create Date: 2026-12-04 00:00:00.000000
 
 The Responses API and OpenAI Conversations modules were removed, so nothing reads or
@@ -12,8 +12,8 @@ as it stood at 094 (an empty table) so older code can boot, not the data.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "095"
-down_revision = "094"
+revision = "097"
+down_revision = "096"
 branch_labels = None
 depends_on = None
 
