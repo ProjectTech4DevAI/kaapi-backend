@@ -9,7 +9,6 @@ if TYPE_CHECKING:
     from .assistants import Assistant
     from .collection import Collection
     from .credentials import Credential
-    from .openai_conversation import OpenAIConversation
     from .project import Project
 
 
@@ -72,9 +71,6 @@ class Organization(OrganizationBase, table=True):
         back_populates="organization", cascade_delete=True
     )
     assistants: list["Assistant"] = Relationship(
-        back_populates="organization", cascade_delete=True
-    )
-    openai_conversations: list["OpenAIConversation"] = Relationship(
         back_populates="organization", cascade_delete=True
     )
 

@@ -45,7 +45,6 @@ APIKey → Organization, Project, User  # programmatic access
 | FineTuning | fine_tuning.py | Document, Org, Project | ModelEvaluation |
 | ModelEvaluation | model_evaluation.py | FineTuning, Document, Org, Project | console UI (logical) |
 | Assistant | assistants.py | Org, Project | OpenAI assistants API (logical) |
-| OpenAIConversation | openai_conversation.py | Org, Project | response service (logical) |
 | OpenAIThread | threads.py | — | thread results read path (logical) |
 | Language | language.py (`global.languages`) | — | EvaluationDataset, EvaluationRun, STT |
 | FeatureFlag | feature_flag.py | Org, Project | route gating (logical) |

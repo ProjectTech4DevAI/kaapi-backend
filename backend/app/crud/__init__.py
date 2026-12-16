@@ -51,17 +51,6 @@ from .assistants import (
     delete_assistant,
 )
 
-from .openai_conversation import (
-    get_ancestor_id_from_response,
-    get_conversation_by_id,
-    get_conversation_by_response_id,
-    get_conversation_by_ancestor_id,
-    get_conversations_by_project,
-    get_conversations_count_by_project,
-    create_conversation,
-    delete_conversation,
-)
-
 from .fine_tuning import (
     create_fine_tuning_job,
     fetch_by_id,

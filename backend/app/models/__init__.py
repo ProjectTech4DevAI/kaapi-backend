@@ -204,12 +204,6 @@ from .notification import (
     NotificationType,
 )
 from .onboarding import OnboardingRequest, OnboardingResponse
-from .openai_conversation import (
-    OpenAIConversation,
-    OpenAIConversationBase,
-    OpenAIConversationCreate,
-    OpenAIConversationPublic,
-)
 from .organization import (
     Organization,
     OrganizationCreate,
