@@ -1,19 +1,19 @@
 """drop openai_thread
 
-Revision ID: 098
-Revises: 097
+Revision ID: 100
+Revises: 099
 Create Date: 2026-12-04 00:00:00.000000
 
 The Threads module was removed, so nothing reads or writes this table any more.
-Rows are lost on upgrade; downgrade restores the schema as it stood at 097 (an
+Rows are lost on upgrade; downgrade restores the schema as it stood at 099 (an
 empty table) so older code can boot, not the data.
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "098"
-down_revision = "097"
+revision = "100"
+down_revision = "099"
 branch_labels = None
 depends_on = None
 

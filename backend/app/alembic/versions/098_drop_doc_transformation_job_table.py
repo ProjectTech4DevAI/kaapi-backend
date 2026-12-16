@@ -1,7 +1,7 @@
 """drop doc_transformation_job
 
-Revision ID: 096
-Revises: 095
+Revision ID: 098
+Revises: 097
 Create Date: 2026-12-04 00:00:00.000000
 
 The Document transformation module was removed, so nothing reads or writes this
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "096"
-down_revision = "095"
+revision = "098"
+down_revision = "097"
 branch_labels = None
 depends_on = None
 
