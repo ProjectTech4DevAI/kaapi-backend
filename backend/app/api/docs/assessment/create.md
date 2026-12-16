@@ -10,8 +10,9 @@ shape** — you do not pass a mode flag.
 * Pins to a saved config **version** (`config.id` + `config.version`); the config must be tagged
   `ASSESSMENT` (see the config-create docs for the `config_blob` assessment shape).
 * Optional pre-filters run before the grading call and can gate it per item.
-* **Two ways to get the result** — poll `GET /assessments/{assessment_id}`, and/or supply a
-  `callback_url` to have the finished result POSTed to you on completion.
+* **Two ways to get the result** — supply a `callback_url` to have the finished, parsed
+  result POSTed to you on completion, and/or poll `GET /assessments/{assessment_id}` for
+  status plus signed URLs of the run's raw provider output files (no rows inline).
 * `request_metadata` is echoed back unchanged in the callback for correlation.
 
 > **RESPONSE** answers one row and delivers the result only by webhook, so `callback_url` is
