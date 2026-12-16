@@ -244,6 +244,30 @@ class TestRequireFeature:
         assert exc_info.value.status_code == 403
         assert "not enabled" in str(exc_info.value.detail)
 
+    def test_feature_checker_reuses_the_flag_within_cache_seconds(
+        self, db: Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        api_key_response = create_test_api_key(db)
+        auth_context = get_auth_context(
+            request=_mock_request(),
+            session=db,
+            token=None,
+            api_key=api_key_response.key,
+        )
+        lookups: list[dict] = []
+
+        def _is_enabled(**kwargs) -> bool:
+            lookups.append(kwargs)
+            return True
+
+        monkeypatch.setattr("app.core.feature_flags.is_enabled", _is_enabled)
+
+        feature_checker = require_feature(FeatureFlag.ASSESSMENT, cache_seconds=60)
+        feature_checker(auth_context, db)
+        feature_checker(auth_context, db)
+
+        assert len(lookups) == 1
+
 
 class TestPermissionEnum:
     """Test suite for Permission enum"""

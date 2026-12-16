@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete
@@ -144,6 +145,19 @@ def get_provider_credential(
     return None
 
 
+def get_credential_updated_at(
+    *, session: Session, org_id: int, project_id: int, provider: str
+) -> datetime | None:
+    """When a project's credential for a provider last changed; None when it has none."""
+    return session.exec(
+        select(Credential.updated_at).where(
+            Credential.organization_id == org_id,
+            Credential.project_id == project_id,
+            Credential.provider == provider,
+        )
+    ).one_or_none()
+
+
 def get_providers(*, session: Session, org_id: int, project_id: int) -> list[str]:
     """Returns a list of all active providers for which credentials are stored."""
     creds = get_creds_by_org(session=session, org_id=org_id, project_id=project_id)
@@ -187,7 +201,9 @@ def update_creds_for_org(
         }
 
     try:
-        parse_provider_credentials(provider, merged_credential_data)
+        merged_credential_data = parse_provider_credentials(
+            provider, merged_credential_data
+        ).model_dump(exclude_none=True)
     except ValueError as e:
         logger.warning(
             f"[update_creds_for_org] Validation error | organization_id: {org_id}, project_id: {project_id}, provider: {provider}, error: {str(e)}"
