@@ -29,6 +29,7 @@ from app.tests.utils.auth import TestAuthContext
 from app.tests.utils.test_data import (
     create_test_config,
     create_test_evaluation_dataset,
+    OPENAI_DEFAULT_MODEL,
 )
 from app.tests.utils.utils import random_lower_string
 
@@ -70,7 +71,7 @@ def _make_text_config(db: Session, project_id: int) -> Config:
         completion=build_kaapi_completion_config(
             provider="openai",
             type="text",
-            params={"model": "gpt-4o-fast-eval-test", "temperature": 0.7},
+            params={"model": OPENAI_DEFAULT_MODEL, "temperature": 0.7},
         )
     )
     return create_test_config(

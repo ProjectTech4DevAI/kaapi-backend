@@ -72,7 +72,7 @@ services:
         required: true
       - path: .env.secrets
         required: false
-    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "default"]
+    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "default,dedup"]
     logging:
       driver: awslogs
       options:

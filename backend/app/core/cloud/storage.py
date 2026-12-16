@@ -382,12 +382,18 @@ class AmazonCloudStorage(CloudStorage):
         try:
             response = self.aws.client.head_object(**asdict(name))
         except ClientError as err:
-            logger.error(
+            storage_error = _to_storage_error(err, url)
+            log = (
+                logger.warning
+                if isinstance(storage_error, ObjectNotFoundError)
+                else logger.error
+            )
+            log(
                 f"[AmazonCloudStorage.head] AWS head object error | "
                 f"{{'project_id': '{self.project_id}', 'bucket': '{_mask(name.Bucket)}', 'key': '{_mask(name.Key)}', 'error': '{str(err)}'}}",
                 exc_info=True,
             )
-            raise _to_storage_error(err, url) from err
+            raise storage_error from err
 
         encoded = response.get("Metadata", {}).get(FILENAME_METADATA_KEY)
         return StoredObject(
