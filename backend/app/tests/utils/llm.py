@@ -21,7 +21,7 @@ from app.models.llm.response import (
     TextOutput,
     Usage,
 )
-from app.tests.utils.test_data import build_decision_config_blob
+from app.tests.utils.test_data import build_decision_config_blob, OPENAI_DEFAULT_MODEL
 from app.tests.utils.utils import get_organization, get_project
 
 
@@ -84,7 +84,7 @@ def create_llm_call_with_response(
         completion=build_kaapi_completion_config(
             provider="openai",
             params={
-                "model": "gpt-4o",
+                "model": OPENAI_DEFAULT_MODEL,
                 "instructions": "You are helpful.",
                 "temperature": 0.7,
             },
@@ -188,7 +188,7 @@ def create_llm_call_with_audio_uri_response(
         completion=build_kaapi_completion_config(
             provider="openai",
             params={
-                "model": "gpt-4o",
+                "model": OPENAI_DEFAULT_MODEL,
                 "instructions": "You are helpful.",
                 "temperature": 0.7,
             },

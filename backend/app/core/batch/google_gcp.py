@@ -8,7 +8,7 @@ therefore ride the project's ``google-gcp`` credential (SA key + ``gcs_bucket``)
 import json
 import logging
 import time
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 from google import genai
@@ -17,7 +17,7 @@ from google.cloud import storage as gcs
 
 from app.core.cloud.storage import CloudStorageError, build_gcp_sa_credentials
 from app.core.providers import parse_provider_credentials
-from app.models.provider_credentials import GoogleGcpCredentials, Provider
+from app.models.provider_credentials import Provider
 
 from .base import BATCH_KEY, BatchProvider
 from .gemini import BatchJobState
@@ -72,23 +72,32 @@ class GoogleGCPBatchProvider(BatchProvider):
         cls, credentials: dict[str, Any], model: str | None = None
     ) -> "GoogleGCPBatchProvider":
         """Build a Vertex batch provider from a ``google-gcp`` credential dict."""
-        creds_model = cast(
-            GoogleGcpCredentials,
-            parse_provider_credentials(Provider.GOOGLE_GCP, credentials),
-        )
+        # Lazy: app.services.llm.providers transitively imports app.core.batch.
+        from app.services.llm.providers.google_gcp import resolve_gcp_credentials
 
-        creds = build_gcp_sa_credentials(creds_model.sa_key)
+        parse_provider_credentials(Provider.GOOGLE_GCP, credentials)
+        resolved = resolve_gcp_credentials(credentials)
+        if not resolved.gcs_bucket:
+            logger.warning(
+                "[from_credentials] Vertex batch credentials lack gcs_bucket"
+            )
+            raise ValueError(
+                "[KAAPI] Vertex batch needs gcs_bucket on the google-gcp "
+                "credentials (code: 400)"
+            )
+
+        creds = build_gcp_sa_credentials(resolved.sa_info)
         client = genai.Client(
             vertexai=True,
-            project=creds_model.project_id,
-            location=creds_model.location,
+            project=resolved.project_id,
+            location=resolved.location,
             credentials=creds,
         )
-        storage_client = gcs.Client(project=creds_model.project_id, credentials=creds)
+        storage_client = gcs.Client(project=resolved.project_id, credentials=creds)
         return cls(
             client=client,
             storage_client=storage_client,
-            gcs_bucket=creds_model.gcs_bucket,
+            gcs_bucket=resolved.gcs_bucket,
             model=model,
         )
 

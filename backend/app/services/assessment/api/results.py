@@ -1,6 +1,7 @@
-"""Assemble the BATCH API-client result, for the webhook and the poll endpoint.
+"""Assemble the BATCH API-client result for the webhook, and the list/poll payloads.
 
-One result unit per input row. Gate-failed rows carry ``assessment=null`` plus
+The list and poll payloads carry metadata and signed file URLs only. For the webhook,
+one result unit per input row. Gate-failed rows carry ``assessment=null`` plus
 their pre-filter verdicts; gate-passed rows carry the assessment call's parsed
 output. Pre-filter verdicts live in the execution bag; assessment outputs are
 streamed back from object storage.
@@ -12,16 +13,17 @@ from typing import Any, cast
 from sqlmodel import Session
 
 from app.core.cloud import get_cloud_storage
+from app.core.cloud.storage import ObjectNotFoundError
 from app.crud.assessment import api
 from app.models.assessment import (
     Assessment,
     AssessmentBatchResult,
     AssessmentConfigRef,
     AssessmentCounts,
+    AssessmentDetailFiles,
     AssessmentDetailResponse,
     AssessmentOutput,
     AssessmentResult,
-    AssessmentResultRow,
     AssessmentRun,
     AssessmentStatus,
     AssessmentSubmission,
@@ -31,16 +33,19 @@ from app.models.assessment import (
     ParsedResult,
     PreFilter,
     PreFilterVerdict,
-    Submission,
     Verdict,
 )
 from app.services.assessment.api.batch import PipelineStage, parse_batch_results
+from app.services.assessment.api.result_files import presign_urls, recorded_file_urls
+from app.services.assessment.validators import submission_rows_url
 from app.services.assessment.utils.parsing import (
     parse_assessment_text,
     parse_stored_results,
 )
 
 logger = logging.getLogger(__name__)
+
+INPUT_FILE_KIND = "input"
 
 
 def _verdict_obj(verdict: Verdict | None) -> PreFilterVerdict | None:
@@ -165,35 +170,10 @@ def build_result(
     )
 
 
-def _submission_rows(session: Session, assessment: Assessment) -> list[Submission]:
-    """The rows the run was submitted with; empty when they cannot be read.
-
-    A storage blip must degrade the poll to rows without input columns, never fail it.
-    """
-    from app.services.assessment.api.submission_store import (
-        SubmissionUnavailableError,
-        open_submission_rows,
-    )
-
-    try:
-        with open_submission_rows(session=session, assessment=assessment) as stream:
-            return list(stream)
-    except (SubmissionUnavailableError, ValueError) as exc:
-        logger.warning(
-            "[_submission_rows] Submission rows unavailable | assessment_id=%s | %s",
-            assessment.id,
-            exc,
-        )
-        return []
-
-
-def build_summary(
-    assessment: Assessment,
-    execution: AssessmentRun | None,
-    submission_name: str | None = None,
-) -> AssessmentSummary:
-    """List row for one assessment. Reads only columns and the exec bag, never storage."""
-    bag = cast(BatchRunState, (execution.execution or {}) if execution else {})
+def build_summary(row: api.AssessmentListRow) -> AssessmentSummary:
+    """List row for one assessment, from metadata columns; never touches storage."""
+    assessment, execution, submission_name, progress = row
+    progress = progress or {"stage": None, "stage_status": None, "stages": None}
     config = (
         AssessmentConfigRef(id=execution.config_id, version=execution.config_version)
         if execution
@@ -208,51 +188,76 @@ def build_summary(
         submission_name=submission_name,
         config=config,
         total_items=execution.total_items if execution else 0,
-        stages=[
-            str(step["stage"]) for step in bag.get("pipeline", []) if step.get("stage")
-        ],
-        stage=bag.get("stage"),
-        stage_status=bag.get("stage_status"),
+        stages=progress["stages"] or [],
+        stage=progress["stage"],
+        stage_status=progress["stage_status"],
         error=execution.error_message if execution else None,
         inserted_at=assessment.inserted_at,
         updated_at=assessment.updated_at,
     )
 
 
-def build_detail(
-    *, session: Session, assessment: Assessment, include_input: bool = False
-) -> AssessmentDetailResponse:
-    """Poll payload: run status plus every row produced so far.
+def _submission_input_url(session: Session, assessment: Assessment) -> str | None:
+    """Object-store url of the rows the run was submitted with.
 
-    ``include_input`` echoes the submitted columns; it costs a storage read, so a tight
-    poll loop leaves it off.
+    Uploads that predate the parsed ``submission.jsonl`` only have the original file.
     """
-    executions = api.list_executions(session=session, assessment_id=assessment.id)
-    execution = executions[0] if executions else None
-    submission = (
-        session.get(AssessmentSubmission, assessment.submission_id)
-        if assessment.submission_id
-        else None
+    if assessment.submission_input:
+        return assessment.submission_input
+    if not assessment.submission_id:
+        return None
+    submission = session.get(AssessmentSubmission, assessment.submission_id)
+    if not submission:
+        return None
+    rows_url = submission_rows_url(submission.object_store_url)
+    try:
+        get_cloud_storage(session=session, project_id=assessment.project_id).head(
+            rows_url
+        )
+    except ObjectNotFoundError:
+        return submission.object_store_url
+    except Exception:
+        logger.warning(
+            "[_submission_input_url] Could not check parsed rows, signing them anyway | "
+            "assessment_id=%s",
+            assessment.id,
+            exc_info=True,
+        )
+    return rows_url
+
+
+def build_detail(
+    *, session: Session, assessment: Assessment
+) -> AssessmentDetailResponse:
+    """Poll payload: the summary plus signed URLs of the run's files; no rows inline.
+
+    Stage dumps come from ``result_files``, else from the bag for runs that predate it.
+    """
+    rows = api.list_assessments_with_execution(
+        session=session,
+        organization_id=assessment.organization_id,
+        project_id=assessment.project_id,
+        assessment_id=assessment.id,
+        limit=1,
     )
 
-    result = build_result(session=session, assessment=assessment, execution=execution)
-    rows = _submission_rows(session, assessment) if include_input else []
+    urls = recorded_file_urls(assessment.result_files)
+    stage_urls = api.get_stage_output_urls(session=session, assessment_id=assessment.id)
+    for stage, url in stage_urls.items():
+        if url:
+            urls.setdefault(stage, url)
 
-    items = [
-        AssessmentResultRow(
-            row_index=idx,
-            input=rows[idx] if idx < len(rows) else None,
-            output=item.output,
-            error=item.error,
-        )
-        for idx, item in enumerate(result.items)
-    ]
+    input_url = _submission_input_url(session, assessment)
+    if input_url:
+        urls[INPUT_FILE_KIND] = input_url
 
-    summary = build_summary(
-        assessment, execution, submission.name if submission else None
+    signed = presign_urls(
+        session=session,
+        project_id=assessment.project_id,
+        assessment_id=assessment.id,
+        urls=urls,
     )
     return AssessmentDetailResponse(
-        **summary.model_dump(),
-        counts=result.counts,
-        items=items,
+        **build_summary(rows[0]).model_dump(),
+        files=AssessmentDetailFiles.model_validate(signed),
     )
