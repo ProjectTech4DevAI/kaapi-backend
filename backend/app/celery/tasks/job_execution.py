@@ -8,7 +8,7 @@ per-task `priority`:
        fail_duplicate_detection)
     6  Prompt improvement + iteration graph (run_prompt_improvement,
        run_evaluation_iteration_graph_step)
-    2  Everything else (doctransform, collections, assessment)
+    2  Everything else (collections, assessment)
     1  Notifications (send_eval_completion_notification)
 
 `evaluations`, ordered the same way:
@@ -100,21 +100,6 @@ def run_llm_chain_job(self, project_id: int, job_id: str, trace_id: str, **kwarg
 @gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "run_guardrails_job")
 def run_guardrails_job(self, project_id: int, job_id: str, trace_id: str, **kwargs):
     from app.services.guardrails.jobs import execute_job
-
-    _set_trace(trace_id)
-    return execute_job(
-        project_id=project_id,
-        job_id=job_id,
-        task_id=current_task.request.id,
-        task_instance=self,
-        **kwargs,
-    )
-
-
-@celery_app.task(bind=True, queue="default", priority=2)
-@gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "run_doctransform_job")
-def run_doctransform_job(self, project_id: int, job_id: str, trace_id: str, **kwargs):
-    from app.services.doctransform.job import execute_job
 
     _set_trace(trace_id)
     return execute_job(

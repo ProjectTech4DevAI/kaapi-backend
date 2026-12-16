@@ -53,7 +53,7 @@ the bands already in use (see the `job_execution.py` module docstring):
 |---|---|---|
 | `9` | `default` | User-blocking, interactive — LLM call / chain / response jobs |
 | `9` | `evaluations` | Fast evaluation chunk/aggregate (top band of this queue; new eval tasks pick a lower band) |
-| `2` | `default` | Default — doctransform, collections, assessment |
+| `2` | `default` | Default — collections, assessment |
 | `2` | `evaluations` | STT evaluation (batch submission, metric computation) and TTS evaluation (batch submission, sync generation, result processing) — below fast eval |
 | `1` | `default` | Notifications and other fire-and-forget background work |
 

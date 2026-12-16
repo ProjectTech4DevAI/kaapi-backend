@@ -305,41 +305,27 @@ class TestValidateDocumentContent:
 
 
 class TestValidateUpload:
-    def test_valid_csv_returns_format_and_transformer(self, monkeypatch) -> None:
-        monkeypatch.setattr(
-            "app.services.documents.helpers.pre_transform_validation",
-            lambda **kwargs: ("csv", None),
-        )
-        result = validate_upload(
-            src=make_upload_file(b"a,b,c\n1,2,3\n"),
-            target_format=None,
-            transformer=None,
-        )
-        assert result == ("csv", None)
+    def test_valid_csv_returns_format(self) -> None:
+        result = validate_upload(src=make_upload_file(b"a,b,c\n1,2,3\n"))
+        assert result == "csv"
 
-    def test_invalid_content_raises_http_400_with_client_message(
-        self, monkeypatch
-    ) -> None:
-        monkeypatch.setattr(
-            "app.services.documents.helpers.pre_transform_validation",
-            lambda **kwargs: ("csv", None),
-        )
+    def test_unsupported_extension_raises_http_422(self) -> None:
         with pytest.raises(HTTPException) as exc:
-            validate_upload(
-                src=make_upload_file(b"a,b\x00,c\n"),
-                target_format=None,
-                transformer=None,
-            )
+            validate_upload(src=make_upload_file(b"data", filename="file.xyz"))
+        assert exc.value.status_code == 422
+        assert "Unsupported file extension: .xyz" in exc.value.detail
+
+    def test_invalid_content_raises_http_400_with_client_message(self) -> None:
+        with pytest.raises(HTTPException) as exc:
+            validate_upload(src=make_upload_file(b"a,b\x00,c\n"))
         assert exc.value.status_code == 400
         assert "NUL byte" not in exc.value.detail
         assert "corrupted" in exc.value.detail
 
-
-class TestValidateUpload:
     def test_missing_filename_raises_400(self) -> None:
         src = UploadFile(file=BytesIO(b"data"), filename=None)
         with pytest.raises(HTTPException) as exc_info:
-            validate_upload(src=src, target_format=None, transformer=None)
+            validate_upload(src=src)
         assert exc_info.value.status_code == 400
         assert exc_info.value.detail == "Uploaded file has no filename"
 

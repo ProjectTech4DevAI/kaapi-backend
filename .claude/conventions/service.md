@@ -1,7 +1,7 @@
 # Service conventions (`app/services/`)
 
 Authoritative conventions for business-logic services in kaapi-backend. Services live in
-`app/services/<domain>/` (auth, collections, doctransform, llm, evaluations, ...).
+`app/services/<domain>/` (auth, collections, documents, llm, evaluations, ...).
 Services are where orchestration happens — they call CRUD for DB work and call external HTTP
 libraries for third-party APIs.
 
