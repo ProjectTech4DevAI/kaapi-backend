@@ -120,6 +120,14 @@ jobs:
           service: ${{ vars.AWS_RESOURCE_PREFIX }}-celery-task
           task-definition: ${{ vars.AWS_RESOURCE_PREFIX }}-celery-task
 
+      - name: Deploy assessment service
+        timeout-minutes: 15
+        uses: ./.github/actions/ecs-deploy
+        with:
+          cluster: ${{ vars.AWS_RESOURCE_PREFIX }}-cluster
+          service: ${{ vars.AWS_RESOURCE_PREFIX }}-assessment-celery-service
+          task-definition: ${{ vars.AWS_RESOURCE_PREFIX }}-assessment-celery-task
+
   notify:
     needs: [verify-ci, build]
     if: always()
