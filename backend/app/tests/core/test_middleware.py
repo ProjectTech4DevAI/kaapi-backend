@@ -4,12 +4,22 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import Response
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.testclient import TestClient
+from sentry_sdk.types import Event
+from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from starlette.requests import Request
 
 from app.core import middleware
-from app.core.middleware import _resolve_request_body_size
+from app.core.config import settings
+from app.core.exception_handlers import (
+    DB_ERROR_DETAIL,
+    DB_UNAVAILABLE_DETAIL,
+    GENERIC_ERROR_DETAIL,
+    register_exception_handlers,
+)
+from app.core.middleware import _resolve_request_body_size, http_request_logger
 from app.core.telemetry import metrics
 
 
@@ -73,7 +83,9 @@ class TestHttpRequestMetrics:
     async def test_client_error_status_emits_error_metric(self, non_recording_span):
         fake = _active_sentry()
         request = _request("/api/v1/items", route="/api/v1/items")
-        call_next = AsyncMock(return_value=SimpleNamespace(status_code=404))
+        call_next = AsyncMock(
+            return_value=StreamingResponse(iter([b"{}"]), status_code=404)
+        )
 
         await self._run(request, call_next, fake)
 
@@ -212,7 +224,7 @@ class TestAccessLogLine:
         )
         assert "PATCH /api/v1/users/me - 401" in line
         assert "| request_body_size: 16B |" in line
-        assert re.search(r"correlation_id: [0-9a-f]{32}$", line)
+        assert re.search(r"correlation_id: [0-9a-f]{32}( |$)", line)
 
     def test_logs_zero_for_bodyless_request(
         self, client: TestClient, caplog: pytest.LogCaptureFixture
@@ -361,3 +373,161 @@ class TestSentryBodySizeMetric:
         await _log_http_request(_build_request({"content-length": "77"}), call_next)
 
         assert emitted == []
+
+
+def _app_with_middleware(status_code: int, *, raise_it: bool) -> TestClient:
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.middleware("http")(http_request_logger)
+
+    @app.get("/items/{item_id}")
+    def item(item_id: int) -> JSONResponse:
+        if raise_it:
+            raise HTTPException(status_code=status_code, detail="nope")
+        return JSONResponse(status_code=status_code, content={"error": "down"})
+
+    return TestClient(app, raise_server_exceptions=False)
+
+
+class TestMiddlewareSentryIssues:
+    def test_repeated_client_error_is_throttled_per_route_and_status(
+        self, sentry_events: list[Event]
+    ) -> None:
+        client = _app_with_middleware(404, raise_it=True)
+
+        responses = [client.get(f"/items/{item_id}") for item_id in (1, 2, 3)]
+
+        assert all(r.status_code == 404 for r in responses)
+        assert len(sentry_events) == 1
+
+    def test_client_error_reported_again_after_window(
+        self, sentry_events: list[Event]
+    ) -> None:
+        client = _app_with_middleware(404, raise_it=True)
+
+        with patch.object(settings, "SENTRY_4XX_THROTTLE_SECONDS_PER_WORKER", 0):
+            client.get("/items/1")
+            client.get("/items/2")
+
+        assert len(sentry_events) == 2
+
+    def test_client_error_raises_warning_issue_grouped_by_route(
+        self, sentry_events: list[Event]
+    ) -> None:
+        client = _app_with_middleware(404, raise_it=True)
+        response = client.get("/items/1")
+
+        assert response.json()["error"] == "nope"
+        assert len(sentry_events) == 1
+        event = sentry_events[0]
+        assert event["level"] == "warning"
+        assert event["fingerprint"] == ["http-error", "GET", "/items/{item_id}", "404"]
+        assert event["contexts"]["response"] == {"status_code": 404, "error": "nope"}
+
+    def test_server_error_reported_by_handler_is_not_duplicated(
+        self, sentry_events: list[Event]
+    ) -> None:
+        _app_with_middleware(502, raise_it=True).get("/items/1")
+
+        assert len(sentry_events) == 1
+        assert sentry_events[0]["level"] == "error"
+        assert sentry_events[0]["contexts"]["response"] == {
+            "status_code": 502,
+            "error": "nope",
+        }
+
+    @pytest.mark.parametrize(
+        ("exc", "status_code", "error"),
+        [
+            (
+                OperationalError("SELECT", {}, Exception("conn refused")),
+                503,
+                DB_UNAVAILABLE_DETAIL,
+            ),
+            (
+                ProgrammingError("SELECT", {}, Exception("bad sql")),
+                500,
+                DB_ERROR_DETAIL,
+            ),
+        ],
+    )
+    def test_db_server_error_reported_by_handler_is_not_duplicated(
+        self,
+        sentry_events: list[Event],
+        exc: SQLAlchemyError,
+        status_code: int,
+        error: str,
+    ) -> None:
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.middleware("http")(http_request_logger)
+
+        @app.get("/db")
+        def db() -> None:
+            raise exc
+
+        response = TestClient(app, raise_server_exceptions=False).get("/db")
+
+        assert response.status_code == status_code
+        assert len(sentry_events) == 1
+        assert sentry_events[0]["level"] == "error"
+        assert sentry_events[0]["contexts"]["response"] == {
+            "status_code": status_code,
+            "error": error,
+        }
+
+    def test_server_error_returned_without_handler_raises_error_issue(
+        self, sentry_events: list[Event]
+    ) -> None:
+        _app_with_middleware(503, raise_it=False).get("/items/1")
+
+        assert len(sentry_events) == 1
+        event = sentry_events[0]
+        assert event["level"] == "error"
+        assert event["fingerprint"] == ["http-error", "GET", "/items/{item_id}", "503"]
+        assert event["contexts"]["response"] == {"status_code": 503, "error": "down"}
+
+    def test_success_raises_no_issue(self, sentry_events: list[Event]) -> None:
+        _app_with_middleware(200, raise_it=False).get("/items/1")
+
+        assert sentry_events == []
+
+    def test_plain_text_error_body_is_captured_and_still_sent(
+        self, sentry_events: list[Event]
+    ) -> None:
+        app = FastAPI()
+        app.middleware("http")(http_request_logger)
+
+        @app.get("/text")
+        def text() -> PlainTextResponse:
+            return PlainTextResponse("bad input", status_code=400)
+
+        response = TestClient(app).get("/text")
+
+        assert response.text == "bad input"
+        assert sentry_events[0]["contexts"]["response"]["error"] == "bad input"
+
+    def test_rate_limited_response_raises_no_issue(
+        self, sentry_events: list[Event]
+    ) -> None:
+        response = _app_with_middleware(429, raise_it=True).get("/items/1")
+
+        assert response.status_code == 429
+        assert sentry_events == []
+
+    def test_unhandled_exception_through_middleware_reports_one_event(
+        self, sentry_events: list[Event]
+    ) -> None:
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.middleware("http")(http_request_logger)
+
+        @app.get("/boom")
+        def boom() -> None:
+            raise ValueError("boom")
+
+        response = TestClient(app, raise_server_exceptions=False).get("/boom")
+
+        assert response.status_code == 500
+        assert len(sentry_events) == 1
+        assert sentry_events[0]["contexts"]["response"]["error"] == GENERIC_ERROR_DETAIL

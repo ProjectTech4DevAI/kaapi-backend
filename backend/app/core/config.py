@@ -155,6 +155,7 @@ class Settings(BaseSettings):
     SENTRY_TRACES_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
     SENTRY_SEND_DEFAULT_PII: bool = False
     SENTRY_ERROR_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
+    SENTRY_4XX_THROTTLE_SECONDS_PER_WORKER: int = Field(default=900, ge=0)
 
     # Threshold Request Rate per minute
     THRESHOLD_LLM_CALL_RATE: int = 15

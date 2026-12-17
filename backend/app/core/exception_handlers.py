@@ -19,9 +19,11 @@ from starlette.status import (
 from app.core.telemetry.constants import (
     DB_CONSTRAINT,
     ERROR_CLASS,
+    ERROR_REPORTED_STATE,
     HTTP_METHOD,
     HTTP_ROUTE,
     HTTP_STATUS_CODE,
+    RESPONSE_CONTEXT,
 )
 from app.utils import APIResponse, InvalidCallbackURLError
 
@@ -29,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 GENERIC_ERROR_DETAIL = "An unexpected error occurred."
 DB_ERROR_DETAIL = "The request could not be completed."
+DB_UNAVAILABLE_DETAIL = "Service temporarily unavailable. Please retry."
 
 UNIQUE_VIOLATION_SQLSTATE = "23505"
 FOREIGN_KEY_VIOLATION_SQLSTATE = "23503"
@@ -126,14 +129,13 @@ def _db_error_response(exc: SQLAlchemyError) -> tuple[int, str]:
             "A value in the request is invalid or too long.",
         )
     if isinstance(exc, OperationalError):
-        return (
-            HTTP_503_SERVICE_UNAVAILABLE,
-            "Service temporarily unavailable. Please retry.",
-        )
+        return HTTP_503_SERVICE_UNAVAILABLE, DB_UNAVAILABLE_DETAIL
     return HTTP_500_INTERNAL_SERVER_ERROR, DB_ERROR_DETAIL
 
 
-def _tag_error_scope(request: Request, status_code: int) -> None:
+def _tag_error_scope(
+    request: Request, status_code: int, response_error: str | list[dict]
+) -> None:
     """Tag the Sentry scope with route, method and status before the error is logged.
 
     The middleware tags the route only after the response, too late for an event raised here.
@@ -147,7 +149,18 @@ def _tag_error_scope(request: Request, status_code: int) -> None:
         scope.set_transaction_name(f"{request.method} {route}")
     scope.set_tag(HTTP_METHOD, request.method)
     scope.set_tag(HTTP_STATUS_CODE, str(status_code))
-    scope.set_tag(ERROR_CLASS, "server" if status_code >= 500 else "client")
+    scope.set_tag(
+        ERROR_CLASS,
+        "server" if status_code >= HTTP_500_INTERNAL_SERVER_ERROR else "client",
+    )
+    scope.set_context(
+        RESPONSE_CONTEXT, {"status_code": status_code, "error": str(response_error)}
+    )
+
+
+def _mark_error_reported(request: Request) -> None:
+    """Flag the request as already sent to Sentry, so the middleware does not report it again."""
+    setattr(request.state, ERROR_REPORTED_STATE, True)
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -169,8 +182,9 @@ def register_exception_handlers(app: FastAPI) -> None:
         if isinstance(detail, list):
             detail = _sanitize_validation_errors(detail)
 
-        _tag_error_scope(request, exc.status_code)
+        _tag_error_scope(request, exc.status_code, detail)
         if exc.status_code >= 500:
+            _mark_error_reported(request)
             logger.error(
                 f"[http_exception] {request.method} {request.url.path} "
                 f"-> {exc.status_code}",
@@ -186,22 +200,24 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def invalid_callback_url_handler(
         request: Request, exc: InvalidCallbackURLError
     ) -> JSONResponse:
-        _tag_error_scope(request, HTTP_422_UNPROCESSABLE_CONTENT)
+        detail = f"invalid_callback_url: {exc}"
+        _tag_error_scope(request, HTTP_422_UNPROCESSABLE_CONTENT, detail)
         return JSONResponse(
             status_code=HTTP_422_UNPROCESSABLE_CONTENT,
-            content=APIResponse.failure_response(
-                f"invalid_callback_url: {exc}"
-            ).model_dump(),
+            content=APIResponse.failure_response(detail).model_dump(),
         )
 
     @app.exception_handler(SQLAlchemyError)
     async def db_error_handler(request: Request, exc: SQLAlchemyError) -> JSONResponse:
         status_code, hint = _db_error_response(exc)
         sqlstate, constraint = _db_error_constraint(exc)
-        _tag_error_scope(request, status_code)
+        _tag_error_scope(request, status_code, hint)
         if constraint and sentry_sdk.get_client().is_active():
             sentry_sdk.set_tag(DB_CONSTRAINT, constraint)
-        log = logger.error if status_code >= 500 else logger.warning
+        log = logger.warning
+        if status_code >= HTTP_500_INTERNAL_SERVER_ERROR:
+            _mark_error_reported(request)
+            log = logger.error
         log(
             f"[db_error_handler] Unhandled DB error | path: {request.url.path}, "
             f"type: {type(exc).__name__}, status: {status_code}, sqlstate: {sqlstate}, "
@@ -217,7 +233,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def generic_error_handler(request: Request, exc: Exception) -> JSONResponse:
         # Fixed detail: str(exc) here leaked provider bodies and DB text to callers.
         # logger.error alone reports it; adding capture_exception makes a second event.
-        _tag_error_scope(request, HTTP_500_INTERNAL_SERVER_ERROR)
+        _tag_error_scope(request, HTTP_500_INTERNAL_SERVER_ERROR, GENERIC_ERROR_DETAIL)
         logger.error(
             f"[generic_error_handler] Unhandled exception | "
             f"path: {request.url.path}, trace_id: {correlation_id.get() or 'N/A'}",

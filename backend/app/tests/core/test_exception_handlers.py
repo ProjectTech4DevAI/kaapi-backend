@@ -1,15 +1,10 @@
-import logging
-from collections.abc import Iterator
 from unittest.mock import patch
 
 import pytest
-import sentry_sdk
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
-from sentry_sdk.integrations.dedupe import DedupeIntegration
-from sentry_sdk.integrations.logging import LoggingIntegration
-from sentry_sdk.types import Event, Hint
+from sentry_sdk.types import Event
 from sqlalchemy.exc import (
     DataError,
     OperationalError,
@@ -294,29 +289,6 @@ class TestHttpExceptionHandler:
 
         assert response.status_code == 502
         log_error.assert_called_once()
-
-
-@pytest.fixture
-def sentry_events() -> Iterator[list[Event]]:
-    """Real Sentry client whose before_send records events instead of sending them."""
-    events: list[Event] = []
-
-    def _record(event: Event, _hint: Hint) -> None:
-        events.append(event)
-        return None
-
-    sentry_sdk.init(
-        dsn="https://public@sentry.invalid/1",
-        before_send=_record,
-        default_integrations=False,
-        auto_enabling_integrations=False,
-        integrations=[
-            LoggingIntegration(event_level=logging.ERROR),
-            DedupeIntegration(),
-        ],
-    )
-    yield events
-    sentry_sdk.get_global_scope().set_client(None)
 
 
 class TestSentryEvents:
