@@ -129,7 +129,7 @@ def _claim_client_error_report(key: tuple[str, str, int]) -> bool:
     last_reported = _client_error_last_reported.get(key)
     if (
         last_reported is not None
-        and now - last_reported < settings.SENTRY_CLIENT_ERROR_THROTTLE_SECONDS
+        and now - last_reported < settings.SENTRY_4XX_THROTTLE_SECONDS_PER_WORKER
     ):
         return False
     _client_error_last_reported[key] = now

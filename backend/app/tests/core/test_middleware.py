@@ -405,7 +405,7 @@ class TestMiddlewareSentryIssues:
     ) -> None:
         client = _app_with_middleware(404, raise_it=True)
 
-        with patch.object(settings, "SENTRY_CLIENT_ERROR_THROTTLE_SECONDS", 0):
+        with patch.object(settings, "SENTRY_4XX_THROTTLE_SECONDS_PER_WORKER", 0):
             client.get("/items/1")
             client.get("/items/2")
 
