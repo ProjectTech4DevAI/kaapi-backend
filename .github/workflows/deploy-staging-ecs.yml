@@ -25,18 +25,11 @@ jobs:
           role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
           aws-region: ap-south-1
 
-      - name: Login to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-
-      - name: Build and Push Docker Image
-        env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          REPOSITORY: ${{ vars.AWS_RESOURCE_PREFIX }}-backend-repo
-        run: |
-          docker build --build-arg GIT_SHA=${{ github.sha }} -t $REGISTRY/$REPOSITORY:latest ./backend
-          docker push $REGISTRY/$REPOSITORY:latest
+      - name: Build and push image to ECR
+        uses: ./.github/actions/ecr-push
+        with:
+          repository: ${{ vars.AWS_RESOURCE_PREFIX }}-backend-repo
+          git-sha: ${{ github.sha }}
 
       - name: Run database migrations
         env:
