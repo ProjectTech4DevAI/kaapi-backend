@@ -5,6 +5,8 @@ services:
     restart: always
     build:
       context: ./backend
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     env_file:
       - path: .env
         required: true
@@ -30,18 +32,29 @@ services:
           path: ./backend/pyproject.toml
         - action: rebuild
           path: ./backend/uv.lock
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ap-south-1
+        awslogs-group: /ec2/kaapi-staging
+        awslogs-stream: backend
+        awslogs-create-group: "true"
 
-  migrate:
-    image: "${DOCKER_IMAGE_BACKEND?Variable not set}:${TAG:-latest}"
-    build:
-      context: ./backend
-    env_file:
-      - path: .env
-        required: true
-      - path: .env.secrets
-        required: false
-    profiles: ["migrate"]
-    command: ["uv", "run", "alembic", "upgrade", "head"]
+  # TODO: Enable this service once the database is migrated to the new EC2
+  # instance; until then migrations run from the existing staging deploy.
+  # migrate:
+  #   image: "${DOCKER_IMAGE_BACKEND?Variable not set}:${TAG:-latest}"
+  #   build:
+  #     context: ./backend
+  #     args:
+  #       GIT_SHA: ${GIT_SHA:-unknown}
+  #   env_file:
+  #     - path: .env
+  #       required: true
+  #     - path: .env.secrets
+  #       required: false
+  #   profiles: ["migrate"]
+  #   command: ["uv", "run", "alembic", "upgrade", "head"]
 
   celery_worker:
     image: "${DOCKER_IMAGE_BACKEND?Variable not set}:${TAG:-latest}"
@@ -49,6 +62,8 @@ services:
     restart: always
     build:
       context: ./backend
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     depends_on:
       backend:
         condition: service_healthy
@@ -57,7 +72,25 @@ services:
         required: true
       - path: .env.secrets
         required: false
-    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "default,dedup"]
+    command:
+      [
+        "uv",
+        "run",
+        "celery",
+        "-A",
+        "app.celery.celery_app",
+        "worker",
+        "--loglevel=info",
+        "-Q",
+        "default,dedup",
+      ]
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ap-south-1
+        awslogs-group: /ec2/kaapi-staging
+        awslogs-stream: celery-worker
+        awslogs-create-group: "true"
 
   celery_worker_eval:
     image: "${DOCKER_IMAGE_BACKEND?Variable not set}:${TAG:-latest}"
@@ -65,6 +98,8 @@ services:
     restart: always
     build:
       context: ./backend
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     depends_on:
       backend:
         condition: service_healthy
@@ -73,4 +108,23 @@ services:
         required: true
       - path: .env.secrets
         required: false
-    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "evaluations", "--concurrency=${CELERY_EVAL_WORKER_CONCURRENCY:-2}"]
+    command:
+      [
+        "uv",
+        "run",
+        "celery",
+        "-A",
+        "app.celery.celery_app",
+        "worker",
+        "--loglevel=info",
+        "-Q",
+        "evaluations",
+        "--concurrency=${CELERY_EVAL_WORKER_CONCURRENCY:-2}",
+      ]
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ap-south-1
+        awslogs-group: /ec2/kaapi-staging
+        awslogs-stream: celery-worker-eval
+        awslogs-create-group: "true"
