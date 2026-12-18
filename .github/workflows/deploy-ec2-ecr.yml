@@ -8,8 +8,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Build and deploy share one job: amazon-ecr-login's registry output contains
-  # the AWS account ID, which GitHub masks and drops from cross-job outputs.
   deploy:
     runs-on: ubuntu-latest
     environment: Staging
