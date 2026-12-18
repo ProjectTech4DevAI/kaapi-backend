@@ -11,7 +11,7 @@ from app.crud.evaluations import process_all_pending_evaluations
 from app.models.llm.response import LlmCallRedactionResult
 from app.services.job_monitoring import monitor_pending_jobs
 from app.services.llm.retention import redact_aged_llm_calls
-from app.crud.stats import StatRow, get_daily_stats
+from app.crud.stats import WEBHOOK_SECTION_TITLES, StatRow, get_daily_stats
 from app.services.stats import format_sections, post_to_discord
 
 logger = logging.getLogger(__name__)
@@ -157,7 +157,20 @@ async def evaluation_cron_job(
 def daily_stats_cron_job(session: SessionDep) -> dict[str, list[StatRow]]:
     try:
         stats = get_daily_stats(session=session)
-        post_to_discord(format_sections(stats))
+        webhook_stats = {k: v for k, v in stats.items() if k in WEBHOOK_SECTION_TITLES}
+        other_stats = {
+            k: v for k, v in stats.items() if k not in WEBHOOK_SECTION_TITLES
+        }
+        post_to_discord(
+            format_sections(other_stats),
+            mention_role_id=settings.KAAPI_DEVS_DISCORD_ROLE_ID,
+        )
+        if webhook_stats:
+            post_to_discord(
+                format_sections(webhook_stats),
+                description="Webhook delivery stats",
+                footer="sent = status != REJECTED · window = last 24h",
+            )
         return stats
     except Exception as e:
         logger.error(

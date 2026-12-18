@@ -181,6 +181,82 @@ def test_payload_is_not_persisted() -> None:
     assert not hasattr(WebhookLog, "request_body")
 
 
+class TestDeliveryMetrics:
+    def test_rejected_url_reports_no_network_figures(
+        self, db: Session, callback_url: str
+    ) -> None:
+        with (
+            patch(
+                "app.utils.validate_callback_url", side_effect=ValueError("private IP")
+            ),
+            patch("app.utils.record_webhook_delivery") as record,
+        ):
+            send_callback(callback_url, {"x": 1})
+
+        kwargs = record.call_args.kwargs
+        assert kwargs["status"] == "REJECTED"
+        assert kwargs["first_attempt"] is True
+        # never reached the network, so latency and retries are meaningless
+        assert kwargs.get("duration_ms") is None
+        assert kwargs.get("retries") is None
+
+    def test_delivered_first_try_reports_zero_retries(
+        self, db: Session, callback_url: str, user_api_key: TestAuthContext
+    ) -> None:
+        with (
+            patch("app.utils._post_callback", return_value=_response(200, "ok")),
+            patch("app.utils.record_webhook_delivery") as record,
+        ):
+            send_callback(
+                callback_url,
+                {"x": 1},
+                resource_type=WebhookResourceTypeEnum.LLM_CALL,
+                organization_id=user_api_key.organization_id,
+                project_id=user_api_key.project_id,
+            )
+
+        record.assert_called_once()
+        kwargs = record.call_args.kwargs
+        assert kwargs["status"] == "DELIVERED"
+        assert kwargs["first_attempt"] is True
+        assert kwargs["retries"] == 0
+        assert kwargs["status_code"] == 200
+        assert kwargs["duration_ms"] > 0
+        assert kwargs["resource_type"] == "LLM_CALL"  # enum serialized for the metric
+        assert kwargs["organization_id"] == user_api_key.organization_id
+
+    def test_delivered_after_retries_is_not_first_attempt(
+        self, db: Session, callback_url: str
+    ) -> None:
+        outcomes = [_http_error(503, "busy"), _response(200, "ok")]
+        with (
+            patch("app.utils._post_callback", side_effect=outcomes),
+            patch("app.utils.record_webhook_delivery") as record,
+        ):
+            send_callback(callback_url, {"x": 1})
+
+        kwargs = record.call_args.kwargs
+        assert kwargs["first_attempt"] is False
+        assert kwargs["retries"] == 1
+
+    def test_exhausted_retries_report_failed(
+        self, db: Session, callback_url: str
+    ) -> None:
+        with (
+            patch("app.utils._post_callback", side_effect=_http_error(500, "boom")),
+            patch("app.utils.record_webhook_delivery") as record,
+        ):
+            send_callback(callback_url, {"x": 1})
+
+        record.assert_called_once()
+        kwargs = record.call_args.kwargs
+        assert kwargs["status"] == "FAILED"
+        assert kwargs["first_attempt"] is False
+        assert kwargs["retries"] == 3  # CALLBACK_MAX_ATTEMPTS of 4, minus the first try
+        assert kwargs["status_code"] == 500
+        assert kwargs["duration_ms"] > 0
+
+
 def test_log_write_failure_does_not_change_outcome(
     db: Session, callback_url: str
 ) -> None:
