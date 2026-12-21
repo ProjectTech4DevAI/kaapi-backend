@@ -10,6 +10,7 @@ from typing import Any, TypeVar, cast
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
+from pydantic import JsonValue
 from sqlalchemy import ColumnElement, func, literal_column, update
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import JSONB
@@ -17,7 +18,10 @@ from sqlalchemy.orm import QueryableAttribute, defer, load_only
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session, col, select
 
+from app.core import cache
+from app.core.config import settings
 from app.core.util import now
+from app.crud.config.config import ConfigCrud, config_blob_cache_key
 from app.crud.config.version import ConfigVersionCrud
 from app.models.assessment import (
     Assessment,
@@ -419,18 +423,61 @@ def get_stage_output_urls(*, session: Session, assessment_id: UUID) -> dict[str,
     return urls or {}
 
 
+def _read_assessment_blob_row(
+    *, session: Session, project_id: int, config_id: UUID, version: int
+) -> JsonValue:
+    parent = ConfigCrud(session=session, project_id=project_id).read_one(config_id)
+    if parent is None:
+        raise HTTPException(status_code=404, detail=f"Config {config_id} not found")
+    if parent.tag != ConfigTag.ASSESSMENT:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Config {config_id} has tag '{parent.tag}' and cannot be "
+                f"used for assessment. Only configs tagged 'ASSESSMENT' are allowed."
+            ),
+        )
+    version_crud = ConfigVersionCrud(
+        session=session,
+        config_id=config_id,
+        project_id=project_id,
+        tag=ConfigTag.ASSESSMENT,
+    )
+    return version_crud.exists_or_raise(version_number=version).config_blob
+
+
+def read_assessment_blob(
+    *, session: Session, project_id: int, config_id: UUID, version: int
+) -> AssessmentConfigBlob:
+    """An ASSESSMENT config version, parsed; the raw blob is read from Redis after the first time."""
+    raw = cache.get_or_set_json(
+        config_blob_cache_key(
+            project_id=project_id,
+            config_id=config_id,
+            version=version,
+            tag=ConfigTag.ASSESSMENT,
+        ),
+        settings.CONFIG_BLOB_CACHE_TTL_SECONDS,
+        lambda: _read_assessment_blob_row(
+            session=session,
+            project_id=project_id,
+            config_id=config_id,
+            version=version,
+        ),
+    )
+    return AssessmentConfigBlob.model_validate(raw)
+
+
 def get_config_blob(
     *, session: Session, execution: AssessmentRun, project_id: int
 ) -> AssessmentConfigBlob:
     """The ASSESSMENT config version the run was submitted with, parsed."""
-    version_crud = ConfigVersionCrud(
+    return read_assessment_blob(
         session=session,
-        config_id=execution.config_id,
         project_id=project_id,
-        tag=ConfigTag.ASSESSMENT,
+        config_id=execution.config_id,
+        version=execution.config_version,
     )
-    version = version_crud.exists_or_raise(version_number=execution.config_version)
-    return AssessmentConfigBlob.model_validate(version.config_blob)
 
 
 def list_executions(*, session: Session, assessment_id: UUID) -> list[AssessmentRun]:

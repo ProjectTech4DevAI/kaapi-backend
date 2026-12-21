@@ -17,7 +17,6 @@ from sqlmodel import Session
 
 from app.crud.assessment import api
 from app.crud.assessment.submission import get_submission_by_id
-from app.crud.config import ConfigCrud, ConfigVersionCrud
 from app.models.assessment import (
     Assessment,
     AssessmentCreate,
@@ -33,7 +32,6 @@ from app.models.config.assessment_blob import (
     ATTACHMENT_COLUMN_TYPES,
     AssessmentConfigBlob,
 )
-from app.models.config.config import ConfigTag
 from app.services.assessment.api import batch as batch_service
 from app.services.assessment.api.submission_store import (
     open_uploaded_rows,
@@ -148,29 +146,13 @@ def _resolve_config(
     *, session: Session, request: AssessmentCreate, project_id: int
 ) -> tuple[AssessmentConfigBlob, str, str]:
     """Resolve + validate the ASSESSMENT config. Returns (blob, batch_provider, model)."""
-    config_ref = request.config
-    config_crud = ConfigCrud(session=session, project_id=project_id)
-    parent = config_crud.read_one(config_ref.id)
-    if parent is None:
-        raise HTTPException(status_code=404, detail=f"Config {config_ref.id} not found")
-    if parent.tag != ConfigTag.ASSESSMENT:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Config {config_ref.id} has tag '{parent.tag}' and cannot be "
-                f"used for assessment. Only configs tagged 'ASSESSMENT' are allowed."
-            ),
-        )
-
-    version_crud = ConfigVersionCrud(
-        session=session,
-        config_id=config_ref.id,
-        project_id=project_id,
-        tag=ConfigTag.ASSESSMENT,
-    )
-    version = version_crud.exists_or_raise(version_number=config_ref.version)
     try:
-        blob = AssessmentConfigBlob.model_validate(version.config_blob)
+        blob = api.read_assessment_blob(
+            session=session,
+            project_id=project_id,
+            config_id=request.config.id,
+            version=request.config.version,
+        )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
 
