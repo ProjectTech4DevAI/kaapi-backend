@@ -14,8 +14,6 @@ JOB_KWARGS = {"project_id": 1, "job_id": "job-1", "trace_id": "trace-1"}
         ("start_llm_job", "run_llm_job", JOB_KWARGS, JOB_KWARGS),
         ("start_llm_chain_job", "run_llm_chain_job", JOB_KWARGS, JOB_KWARGS),
         ("start_guardrails_job", "run_guardrails_job", JOB_KWARGS, JOB_KWARGS),
-        ("start_response_job", "run_response_job", JOB_KWARGS, JOB_KWARGS),
-        ("start_doctransform_job", "run_doctransform_job", JOB_KWARGS, JOB_KWARGS),
         (
             "start_collection_setup_job",
             "run_collection_setup_job",
@@ -31,12 +29,6 @@ JOB_KWARGS = {"project_id": 1, "job_id": "job-1", "trace_id": "trace-1"}
         (
             "start_delete_collection_job",
             "run_delete_collection_job",
-            JOB_KWARGS,
-            JOB_KWARGS,
-        ),
-        (
-            "start_evaluation_batch_submission",
-            "run_evaluation_batch_submission",
             JOB_KWARGS,
             JOB_KWARGS,
         ),

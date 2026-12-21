@@ -1,5 +1,7 @@
 # Kaapi Evaluations — Architecture Overview
 
+> **Note:** the v1 text write routes (`POST /api/v1/evaluations`, `POST /api/v1/evaluations/datasets`, `POST /api/v1/evaluations/{id}/improve-prompt`) and the text **batch** pipeline (`crud/evaluations/batch.py`, `processing.py`, embedding batches, text-batch cron polling) have been removed; text runs are v2 fast/judged only. Sections describing them are historical — see `docs/wiki/modules/evaluations.md` for the current surface.
+
 ## Purpose
 
 The **Evaluations** module lets a one measure _how good_ an LLM

@@ -106,21 +106,12 @@ from .credentials import (
     CredsPublic,
     CredsUpdate,
 )
-from .doc_transformation_job import (
-    DocTransformationJob,
-    DocTransformJobCreate,
-    DocTransformJobUpdate,
-    TransformationStatus,
-)
 from .document import (
-    DocTransformationJobPublic,
-    DocTransformationJobsPublic,
     Document,
     DocumentPublic,
     DocumentUploadInitiateResponse,
     DocumentUploadRequest,
     DocumentUploadResponse,
-    TransformationJobInfo,
     TransformedDocumentPublic,
 )
 from .document_collection import DocumentCollection
@@ -151,14 +142,6 @@ from .feature_flag import (
     FeatureFlagUpdate,
 )
 from .file import AudioUploadResponse, File, FilePublic, FileType
-from .fine_tuning import (
-    FineTuning,
-    FineTuningJobBase,
-    FineTuningJobCreate,
-    FineTuningJobPublic,
-    FineTuningStatus,
-    FineTuningUpdate,
-)
 from .job import Job, JobStatus, JobType, JobUpdate
 from .language import (
     Language,
@@ -188,14 +171,6 @@ from .model_config import (
     ModelConfigPublic,
     ModelConfigUpdate,
 )
-from .model_evaluation import (
-    ModelEvaluation,
-    ModelEvaluationBase,
-    ModelEvaluationCreate,
-    ModelEvaluationPublic,
-    ModelEvaluationStatus,
-    ModelEvaluationUpdate,
-)
 from .notification import (
     Notification,
     NotificationEntityType,
@@ -204,12 +179,6 @@ from .notification import (
     NotificationType,
 )
 from .onboarding import OnboardingRequest, OnboardingResponse
-from .openai_conversation import (
-    OpenAIConversation,
-    OpenAIConversationBase,
-    OpenAIConversationCreate,
-    OpenAIConversationPublic,
-)
 from .organization import (
     Organization,
     OrganizationCreate,
@@ -225,15 +194,6 @@ from .project import (
     ProjectSettingsUpdate,
     ProjectUpdate,
 )
-from .response import (
-    CallbackResponse,
-    Diagnostics,
-    FileResultChunk,
-    ResponseJobStatus,
-    ResponsesAPIRequest,
-    ResponsesSyncAPIRequest,
-)
-from .threads import OpenAIThread, OpenAIThreadBase, OpenAIThreadCreate
 from .user import (
     NewPassword,
     UpdatePassword,

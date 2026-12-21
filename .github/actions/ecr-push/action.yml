@@ -1,0 +1,67 @@
+name: Build and push backend image to ECR
+description: >-
+  Log in to Amazon ECR, build the backend image and push it tagged with the
+  commit SHA (and optionally `latest`). AWS credentials must already be
+  configured in the job.
+
+inputs:
+  repository:
+    description: ECR repository name (not the full URI).
+    required: true
+  git-sha:
+    description: Commit SHA baked into the image and used as its immutable tag.
+    required: true
+  context:
+    description: Docker build context.
+    required: false
+    default: ./backend
+  push-latest:
+    description: >-
+      Also push the `latest` tag. ECS task definitions resolve `latest`, so a
+      deploy that must not move ECS should set this to "false".
+    required: false
+    default: "true"
+  extra-tag:
+    description: Optional additional tag to push, e.g. a release version like v1.2.3.
+    required: false
+    default: ""
+
+outputs:
+  registry:
+    description: ECR registry host, e.g. 123456789012.dkr.ecr.ap-south-1.amazonaws.com.
+    value: ${{ steps.login-ecr.outputs.registry }}
+  image:
+    description: Image URI without a tag.
+    value: ${{ steps.push.outputs.image }}
+  tag:
+    description: The immutable tag that was pushed (the commit SHA).
+    value: ${{ steps.push.outputs.tag }}
+
+runs:
+  using: composite
+  steps:
+    - name: Login to Amazon ECR
+      id: login-ecr
+      uses: aws-actions/amazon-ecr-login@v2
+
+    - name: Build and push image
+      id: push
+      shell: bash
+      env:
+        REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        REPOSITORY: ${{ inputs.repository }}
+        GIT_SHA: ${{ inputs.git-sha }}
+        CONTEXT: ${{ inputs.context }}
+        PUSH_LATEST: ${{ inputs.push-latest }}
+        EXTRA_TAG: ${{ inputs.extra-tag }}
+      run: |
+        IMAGE="$REGISTRY/$REPOSITORY"
+        tags=(-t "$IMAGE:$GIT_SHA")
+        [ "$PUSH_LATEST" = "true" ] && tags+=(-t "$IMAGE:latest")
+        [ -n "$EXTRA_TAG" ] && tags+=(-t "$IMAGE:$EXTRA_TAG")
+
+        docker build --build-arg GIT_SHA="$GIT_SHA" "${tags[@]}" "$CONTEXT"
+        docker push --all-tags "$IMAGE"
+
+        echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+        echo "tag=$GIT_SHA" >> "$GITHUB_OUTPUT"

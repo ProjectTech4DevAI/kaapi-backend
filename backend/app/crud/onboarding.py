@@ -123,7 +123,7 @@ def onboard_project(
             ((provider, payload),) = item.items()
 
             encrypted_credentials = encrypt_credentials(
-                payload.model_dump(exclude_unset=True)
+                payload.model_dump(exclude_none=True)
             )
 
             cred_row = Credential(

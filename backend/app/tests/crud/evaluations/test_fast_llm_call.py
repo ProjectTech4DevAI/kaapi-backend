@@ -5,15 +5,17 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import openai
 import pytest
 
+from app.core.config import settings
 from app.crud.evaluations.fast import (
     _embedding_call_for_pair,
     _execute_llm_call_for_question,
     _llm_call_for_item,
+    _rerun_failed_rows,
 )
 from app.models.llm import QueryParams, Usage
 from app.models.llm.request import LLMCallConfig
@@ -244,24 +246,6 @@ class TestResponseLatency:
         assert result["failed"] is True
         assert result["latency_ms"] is None
 
-    def test_retry_exhausted_row_has_no_latency(
-        self, fast_clock: MagicMock, no_backoff: list[float]
-    ) -> None:
-        with patch(
-            "app.crud.evaluations.fast.execute_llm_call",
-            return_value=BlockResult(error="provider 503", retryable=True),
-        ) as mock_execute:
-            result = _llm_call_for_item(
-                config=_config(),
-                project_id=PROJECT_ID,
-                organization_id=ORG_ID,
-                item=_item(),
-            )
-
-        assert mock_execute.call_count == 3
-        assert result["failed"] is True
-        assert result["latency_ms"] is None
-
     def test_missing_question_has_no_latency(self, fast_clock: MagicMock) -> None:
         result, _ = _run_item(
             BlockResult(response=text_llm_call_response()), item=_item(question=None)
@@ -431,18 +415,113 @@ class TestExecuteLlmCallForQuestion:
         assert isinstance(call["query"], QueryParams)
         assert call["seen_input"] == QUESTION
 
-    def test_each_retried_attempt_gets_a_fresh_query_and_job_id(
-        self, no_backoff: list[float]
+
+class TestProviderErrorRetryability:
+    @pytest.mark.parametrize("retryable", [True, False])
+    def test_failed_row_keeps_the_call_retryable_flag(self, retryable: bool) -> None:
+        result, _ = _run_item(BlockResult(error="provider error", retryable=retryable))
+
+        assert result["failed"] is True
+        assert result["retryable"] is retryable
+
+
+class _FakeClock:
+    """Stands in for `fast.time`: `sleep` advances `monotonic` instead of blocking."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def wave_clock(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
+    clock = _FakeClock()
+    monkeypatch.setattr("app.crud.evaluations.fast.time", clock)
+    # One thread, so scripted call costs advance the clock in order.
+    monkeypatch.setattr(settings, "EVAL_FAST_API_CONCURRENCY", 1)
+    return clock
+
+
+def _row(
+    item_id: str, *, failed: bool = False, retryable: bool = False
+) -> dict[str, Any]:
+    return {"item_id": item_id, "failed": failed, "retryable": retryable}
+
+
+class TestRerunFailedRows:
+    @staticmethod
+    def _rerun(
+        clock: _FakeClock,
+        results: list[dict[str, Any]],
+        outcomes: dict[str, list[dict[str, Any]]],
+        call_seconds: float = 1.0,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Run the waves with a scripted worker; returns final rows and called item ids."""
+        calls: list[str] = []
+
+        def worker(item: dict[str, Any]) -> dict[str, Any]:
+            calls.append(item["id"])
+            clock.now += call_seconds
+            return outcomes[item["id"]].pop(0)
+
+        items = [_item(row["item_id"]) for row in results]
+        final = _rerun_failed_rows(
+            items=items, results=results, worker=worker, chunk_started=0.0
+        )
+        return final, calls
+
+    def test_retryable_failure_recovers_on_the_next_wave(
+        self, wave_clock: _FakeClock
     ) -> None:
-        """execute_llm_call mutates the query in place; each attempt needs a new one."""
-        first, second = self._capture(
-            [
-                BlockResult(error="provider 503", retryable=True),
-                BlockResult(response=text_llm_call_response()),
-            ]
+        ok_a = _row("a")
+        final, calls = self._rerun(
+            wave_clock,
+            [ok_a, _row("b", failed=True, retryable=True)],
+            {"b": [_row("b")]},
         )
 
-        assert first["query"] is not second["query"]
-        assert second["seen_input"] == QUESTION
-        assert isinstance(second["job_id"], UUID)
-        assert first["job_id"] != second["job_id"]
+        assert calls == ["b"]
+        assert wave_clock.sleeps == [60]
+        assert final[0] is ok_a
+        assert final[1] == _row("b")
+
+    def test_non_retryable_failure_is_never_rerun(self, wave_clock: _FakeClock) -> None:
+        failed = _row("a", failed=True, retryable=False)
+        final, calls = self._rerun(wave_clock, [failed], {})
+
+        assert calls == []
+        assert wave_clock.sleeps == []
+        assert final == [failed]
+
+    def test_row_failing_every_wave_keeps_its_last_result(
+        self, wave_clock: _FakeClock
+    ) -> None:
+        attempts = [
+            {**_row("a", failed=True, retryable=True), "attempt": n} for n in (1, 2, 3)
+        ]
+        final, calls = self._rerun(
+            wave_clock, [_row("a", failed=True, retryable=True)], {"a": attempts[:]}
+        )
+
+        assert calls == ["a", "a", "a"]
+        assert wave_clock.sleeps == [60, 120, 300]
+        assert final == [attempts[-1]]
+
+    def test_skips_waves_when_the_chunk_deadline_is_too_close(
+        self, wave_clock: _FakeClock
+    ) -> None:
+        # First pass already used most of the budget: no time for sleep + re-run.
+        wave_clock.now = settings.EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS - 100
+        failed = _row("a", failed=True, retryable=True)
+        final, calls = self._rerun(wave_clock, [failed], {})
+
+        assert calls == []
+        assert wave_clock.sleeps == []
+        assert final == [failed]

@@ -94,7 +94,7 @@ class TestInFlightGuard:
     def test_a_pre_migration_null_stamp_is_dispatched_and_stamped(
         self, db: Session, user_api_key: TestAuthContext
     ) -> None:
-        """Rows older than migration 084 carry NULL; they get one immediate resume."""
+        """Rows older than migration 085 carry NULL; they get one immediate resume."""
         run = _make_run(db, user_api_key, "guard-legacy-null")
         run.last_dispatched_at = None
         db.add(run)

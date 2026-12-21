@@ -32,6 +32,10 @@ TENANT_PROJECT_ID = "tenant.project_id"
 
 # --- Request and job identity ---
 CORRELATION_ID = "correlation_id"
+# Sentry context holding the status and error message returned to the client
+RESPONSE_CONTEXT = "response"
+# request.state flag: an exception handler already sent this 5xx to Sentry
+ERROR_REPORTED_STATE = "error_reported"
 JOB_ID = "job.id"
 DUPLICATE_DETECTION_ASSESSMENT_ID = "duplicate_detection.assessment_id"
 

@@ -40,7 +40,11 @@ services:
     ports:
       - "6379:6379"
     healthcheck:
-      test: ["CMD-SHELL", "if [ -n \"${REDIS_PASSWORD}\" ]; then redis-cli -a \"${REDIS_PASSWORD}\" ping; else redis-cli ping; fi"]
+      test:
+        [
+          "CMD-SHELL",
+          'if [ -n "${REDIS_PASSWORD}" ]; then redis-cli -a "${REDIS_PASSWORD}" ping; else redis-cli ping; fi',
+        ]
       interval: 10s
       timeout: 10s
       retries: 5
@@ -146,7 +150,18 @@ services:
     environment:
       REDIS_HOST: redis
       RABBITMQ_HOST: rabbitmq
-    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "default,dedup"]
+    command:
+      [
+        "uv",
+        "run",
+        "celery",
+        "-A",
+        "app.celery.celery_app",
+        "worker",
+        "--loglevel=info",
+        "-Q",
+        "default,dedup",
+      ]
 
   celery_worker_eval:
     image: "${DOCKER_IMAGE_BACKEND?Variable not set}:${TAG:-latest}"
@@ -162,7 +177,19 @@ services:
     environment:
       REDIS_HOST: redis
       RABBITMQ_HOST: rabbitmq
-    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "worker", "--loglevel=info", "-Q", "evaluations", "--concurrency=${CELERY_EVAL_WORKER_CONCURRENCY:-2}"]
+    command:
+      [
+        "uv",
+        "run",
+        "celery",
+        "-A",
+        "app.celery.celery_app",
+        "worker",
+        "--loglevel=info",
+        "-Q",
+        "evaluations",
+        "--concurrency=${CELERY_EVAL_WORKER_CONCURRENCY:-2}",
+      ]
 
   celery_flower:
     image: "${DOCKER_IMAGE_BACKEND?Variable not set}:${TAG:-latest}"
@@ -180,7 +207,16 @@ services:
     environment:
       REDIS_HOST: redis
       RABBITMQ_HOST: rabbitmq
-    command: ["uv", "run", "celery", "-A", "app.celery.celery_app", "flower", "--port=5555"]
+    command:
+      [
+        "uv",
+        "run",
+        "celery",
+        "-A",
+        "app.celery.celery_app",
+        "flower",
+        "--port=5555",
+      ]
 
 volumes:
   kaapi-postgres:

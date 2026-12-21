@@ -1,4 +1,4 @@
-"""v2 evaluation run trigger — replica of the v1 trigger plus native judging."""
+"""v2 evaluation run trigger: fast, natively judged runs (the v1 trigger was removed)."""
 
 import logging
 from uuid import UUID

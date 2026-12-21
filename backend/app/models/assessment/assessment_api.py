@@ -89,6 +89,14 @@ class ParsedResult(TypedDict):
     response_id: str | None
 
 
+class StageProgress(TypedDict):
+    """The bag's progress keys, extracted in SQL so a list never loads the bag."""
+
+    stage: str | None
+    stage_status: str | None
+    stages: list[str] | None
+
+
 class BatchRunState(TypedDict):
     """Persisted runtime state of the staged BATCH pipeline, stored on
     ``AssessmentRun.execution`` (JSONB). Advanced one Celery tick at a time by
@@ -221,22 +229,10 @@ class AssessmentBatchResult(BaseModel):
     items: list[AssessmentResult] = []
 
 
-class AssessmentResultRow(AssessmentResult):
-    """One row as the poll endpoint returns it: the webhook item plus its origin.
-
-    ``output`` is byte-identical to the webhook's, so one client parser handles both.
-    ``input`` is null when the stored submission rows could not be read.
-    """
-
-    row_index: int
-    input: Submission | None = None
-
-
 class AssessmentSummary(BaseModel):
-    """One row of the assessment list: everything readable without touching storage.
+    """One row of the assessment list: run metadata only, read from columns.
 
-    Deliberately carries no per-row counts — those need the provider dump streamed
-    back, which a list (and a poll on it) must not pay for. Use the detail endpoint.
+    Carries no per-row data or counts; the detail endpoint gives signed file URLs.
     """
 
     assessment_id: UUID
@@ -254,17 +250,6 @@ class AssessmentSummary(BaseModel):
     error: str | None = None
     inserted_at: datetime
     updated_at: datetime
-
-
-class AssessmentDetailResponse(AssessmentSummary):
-    """Poll response: the summary plus every row produced so far.
-
-    Safe to read mid-run — rows the provider has not returned yet carry
-    ``output.assessment = null``.
-    """
-
-    counts: AssessmentCounts = AssessmentCounts()
-    items: list[AssessmentResultRow] = []
 
 
 # The `data` body of a response, keyed by inference method: a single AssessmentResult
@@ -287,3 +272,18 @@ class AssessmentResultFiles(BaseModel):
     topic_relevance: str | None = None
     assessment: str | None = None
     errors: str | None = None
+
+
+class AssessmentDetailFiles(AssessmentResultFiles):
+    """Signed result-file URLs of the detail endpoint, plus the submitted rows."""
+
+    input: str | None = None
+
+
+class AssessmentDetailResponse(AssessmentSummary):
+    """Poll response: the summary plus signed URLs of the run's files.
+
+    Stage files appear as each stage completes; ``errors`` only once the run is terminal.
+    """
+
+    files: AssessmentDetailFiles = AssessmentDetailFiles()

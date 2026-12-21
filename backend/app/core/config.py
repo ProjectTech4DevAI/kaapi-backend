@@ -114,16 +114,6 @@ class Settings(BaseSettings):
     # KMS key (ID, ARN, or alias) for credential encryption
     AWS_KMS_KEY_ID: str = ""
 
-    # GCP Vertex AI platform defaults. Used when a project does not register
-    # its own ``google`` credential row (BYOK is all-or-nothing — see the
-    # Provider.GOOGLE comment in app/core/providers.py).
-    GCP_VERTEX_API_KEY: str = ""
-    GCP_VERTEX_LOCATION: str = ""
-    GCP_PROJECT_ID: str = ""
-    # Filesystem path to the platform-default GCP service-account JSON.
-    # Used by the registry fallback when a project has no ``google`` row.
-    GCP_SA_KEY: str = ""
-    GCS_AUDIO_BUCKET: str = ""
     # A batch can run for hours; sign attachment URLs for 24h so they don't expire mid-run.
     MAX_SIGNED_URL_EXPIRY_SECONDS: int = 86400
 
@@ -166,6 +156,7 @@ class Settings(BaseSettings):
     SENTRY_TRACES_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
     SENTRY_SEND_DEFAULT_PII: bool = False
     SENTRY_ERROR_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
+    SENTRY_4XX_THROTTLE_SECONDS_PER_WORKER: int = Field(default=900, ge=0)
 
     # Threshold Request Rate per minute
     THRESHOLD_LLM_CALL_RATE: int = 15
@@ -212,10 +203,11 @@ class Settings(BaseSettings):
     PENDING_RECENT_GRACE_MINUTES: int = 3
     LLM_PENDING_THRESHOLD_MINUTES: int = 30
     COLLECTION_PENDING_THRESHOLD_MINUTES: int = 30
-    DOC_TRANSFORMATION_PENDING_THRESHOLD_MINUTES: int = 30
     # A fast run stuck in `processing` past this with no chunk progress is stalled;
-    # the cron healer re-enqueues its missing chunk tasks.
-    EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 15
+    # the cron healer re-enqueues its missing chunk tasks. Must exceed
+    # EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS plus queue delay (~10 min), or a chunk
+    # still in its retry waves is re-run and re-billed.
+    EVAL_FAST_STALL_THRESHOLD_MINUTES: int = 30
     PENDING_JOB_QUERY_TIMEOUT_MS: int = 1000
 
     LLM_CALL_RETENTION_HOURS: int = Field(default=168, ge=1)
@@ -233,6 +225,8 @@ class Settings(BaseSettings):
     # Items per responses chunk task; smaller = more parallel workers and each
     # task well under CELERY_TASK_SOFT_TIME_LIMIT.
     EVAL_FAST_CHUNK_SIZE: int = 50
+    # One pool pass (~300s) + retry waves (480s) + a full re-run pass (~300s).
+    EVAL_FAST_CHUNK_TIME_LIMIT_SECONDS: int = 1080
 
     # Evaluation iteration loop (eval -> improve-prompt -> eval, LangGraph-orchestrated).
     EVAL_ITERATION_MAX_ROUNDS_DEFAULT: int = 10

@@ -41,6 +41,7 @@ class ResponseResult(TypedDict, total=False):
     input_to_llm: str | None
     output_from_llm: str | None
     latency_ms: float | None
+    retryable: bool
 
 
 class EmbeddingResult(TypedDict, total=False):
@@ -74,6 +75,7 @@ def build_response_result(
     input_to_llm: str | None = None,
     output_from_llm: str | None = None,
     latency_ms: float | None = None,
+    retryable: bool = False,
 ) -> ResponseResult:
     """One Stage-1 per-item result, in the batch path's shape."""
     return {
@@ -90,6 +92,7 @@ def build_response_result(
         "input_to_llm": input_to_llm,
         "output_from_llm": output_from_llm,
         "latency_ms": latency_ms,
+        "retryable": retryable,
     }
 
 

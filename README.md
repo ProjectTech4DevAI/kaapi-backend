@@ -11,7 +11,6 @@
 
 - [docker](https://docs.docker.com/get-started/get-docker/) Docker
 - [uv](https://docs.astral.sh/uv/) for Python package and environment management.
-- **Poppler** – Install Poppler, required for PDF processing.
 
 ## Project Setup
 
@@ -92,10 +91,6 @@ Deployment docs: [deployment.md](./deployment.md).
 General development docs: [development.md](./development.md).
 
 This includes using Docker Compose, custom local domains, `.env` configurations, etc.
-
-## Release Notes
-
-Check the file [release-notes.md](./release-notes.md).
 
 ## Credits
 

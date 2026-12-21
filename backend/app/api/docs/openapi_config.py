@@ -77,27 +77,8 @@ TAG_DESCRIPTIONS: dict[str, str] = {
         "config and poll or receive the result by webhook, and check whether a "
         "submission duplicates an entry in a corpus."
     ),
-    "Fine Tuning": (
-        "Start OpenAI fine-tuning jobs from a labelled CSV dataset and refresh "
-        "their status."
-    ),
-    "Model Evaluation": (
-        "Evaluate fine-tuned models for a document and find the best-performing one."
-    ),
-    "Responses": (
-        "Call the OpenAI Responses API through Kaapi, synchronously or "
-        "asynchronously with a webhook callback."
-    ),
-    "OpenAI Conversations": (
-        "Read and delete stored OpenAI Responses conversations, looked up by id, "
-        "response id or ancestor response id."
-    ),
     "Assistants": (
         "[**Deprecated**] OpenAI Assistant creation and management. This "
-        "feature will be removed in a future version."
-    ),
-    "Threads": (
-        "[**Deprecated**] Conversation thread management for assistants. This "
         "feature will be removed in a future version."
     ),
     "Users": (
@@ -173,12 +154,7 @@ tag_groups = [
             "TTS Evaluation",
             "Assessment",
             "Assessment (Experimental)",
-            "Fine Tuning",
-            "Model Evaluation",
-            "Responses",
-            "OpenAI Conversations",
             "Assistants",
-            "Threads",
         ],
     },
     {
@@ -213,7 +189,7 @@ def customize_openapi_schema(openapi_schema: dict) -> dict:
     """
     openapi_schema = inject_component_schemas(openapi_schema)
     openapi_schema["x-tagGroups"] = tag_groups
-    deprecated_tags = ["Assistants", "Threads"]
+    deprecated_tags = ["Assistants"]
 
     for _, path_item in openapi_schema.get("paths", {}).items():
         for method, operation in path_item.items():

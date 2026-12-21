@@ -1,15 +1,12 @@
-"""Evaluation dataset API routes."""
+"""Evaluation dataset read/delete API routes; uploads live in v2."""
 
 import logging
 
 from fastapi import (
     APIRouter,
     Depends,
-    File,
-    Form,
     HTTPException,
     Query,
-    UploadFile,
 )
 
 from app.api.deps import AuthContextDep, SessionDep
@@ -17,15 +14,13 @@ from app.api.permissions import Permission, require_permission
 from app.core.cloud import get_cloud_storage
 from app.crud.evaluations import (
     get_dataset_by_id,
+)
+from app.crud.evaluations import (
     list_datasets as list_evaluation_datasets,
 )
 from app.crud.evaluations.dataset import delete_dataset as delete_dataset_crud
 from app.models.evaluation import DatasetUploadResponse, EvaluationDataset
-from app.services.evaluations import (
-    is_dataset_fast_eligible,
-    upload_dataset as upload_evaluation_dataset,
-    validate_csv_file,
-)
+from app.services.evaluations import is_dataset_fast_eligible
 from app.utils import (
     APIResponse,
     load_description,
@@ -55,45 +50,6 @@ def _dataset_to_response(
     )
 
 
-@router.post(
-    "",
-    description=load_description("evaluation/upload_dataset.md"),
-    response_model=APIResponse[DatasetUploadResponse],
-    dependencies=[Depends(require_permission(Permission.REQUIRE_PROJECT))],
-)
-async def upload_dataset(
-    session: SessionDep,
-    auth_context: AuthContextDep,
-    file: UploadFile = File(
-        ..., description="CSV file with 'question' and 'answer' columns"
-    ),
-    dataset_name: str = Form(..., description="Name for the dataset"),
-    description: str | None = Form(None, description="Optional dataset description"),
-    duplication_factor: int = Form(
-        default=1,
-        ge=1,
-        le=5,
-        description="Number of times to duplicate each item (min: 1, max: 5)",
-    ),
-) -> APIResponse[DatasetUploadResponse]:
-    """Upload an evaluation dataset."""
-    # Validate and read CSV file
-    csv_content = await validate_csv_file(file)
-
-    # Upload dataset using service
-    dataset = upload_evaluation_dataset(
-        session=session,
-        csv_content=csv_content,
-        dataset_name=dataset_name,
-        description=description,
-        duplication_factor=duplication_factor,
-        organization_id=auth_context.organization_.id,
-        project_id=auth_context.project_.id,
-    )
-
-    return APIResponse.success_response(data=_dataset_to_response(dataset))
-
-
 @router.get(
     "",
     description=load_description("evaluation/list_datasets.md"),
@@ -110,7 +66,7 @@ def list_datasets(
     eligible_for_fast: bool = Query(
         default=False,
         description=(
-            "When true, return only datasets eligible for run_mode='fast' "
+            "When true, return only datasets eligible for fast (v2) runs "
             "(unique-row count within EVAL_FAST_MAX_UNIQUE_ROWS)."
         ),
     ),
