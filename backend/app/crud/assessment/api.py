@@ -457,7 +457,7 @@ def read_assessment_blob(
             version=version,
             tag=ConfigTag.ASSESSMENT,
         ),
-        settings.CONFIG_BLOB_CACHE_TTL_SECONDS,
+        settings.CACHE_CONFIG_BLOB_TTL_SECONDS,
         lambda: _read_assessment_blob_row(
             session=session,
             project_id=project_id,

@@ -273,7 +273,7 @@ class Settings(BaseSettings):
     API_KEY_CACHE_SECONDS: int = 300
 
     CACHE_REDIS_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0)
-    CONFIG_BLOB_CACHE_TTL_SECONDS: int = Field(default=86400, gt=0)
+    CACHE_CONFIG_BLOB_TTL_SECONDS: int = Field(default=86400, gt=0)
 
     # RESPONSE assessment only; every other caller keeps the SDK and callback defaults.
     ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS: int = Field(default=60, gt=0)
