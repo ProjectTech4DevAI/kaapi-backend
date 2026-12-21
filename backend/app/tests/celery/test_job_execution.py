@@ -157,6 +157,23 @@ class TestRunAssessmentResponse:
         assert received == [7]
 
 
+class TestFailAssessmentResponse:
+    def test_fails_the_interrupted_execution(self):
+        received: list[int] = []
+        with (
+            patch.object(job_execution, "_set_trace", lambda trace_id: None),
+            patch(
+                "app.services.assessment.api.response.fail_interrupted",
+                lambda *, execution_id: received.append(execution_id),
+            ),
+        ):
+            job_execution.fail_assessment_response(
+                "failed-task-id", execution_id=7, trace_id="trace-1"
+            )
+
+        assert received == [7]
+
+
 class TestRunChatbotSessionMessage:
     def test_hands_service_a_uuid_session_id(self):
         session_id = uuid4()

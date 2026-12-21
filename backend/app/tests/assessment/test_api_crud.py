@@ -556,3 +556,57 @@ class TestInputColumn:
     def test_video_url_accepted(self) -> None:
         col = InputColumn.model_validate({"type": "video", "format": "url"})
         assert col.type == "video"
+
+
+def _execution(db, auth, config):
+    assessment = api.create_assessment(
+        session=db,
+        method=AssessmentMethod.RESPONSE,
+        input={"data": {"a": "1"}},
+        organization_id=auth.organization_id,
+        project_id=auth.project_id,
+    )
+    return api.create_execution(
+        session=db,
+        assessment_id=assessment.id,
+        config_id=config.id,
+        config_version=1,
+        total_items=1,
+    )
+
+
+class TestClaimAndFinishExecution:
+    def test_claim_takes_a_pending_run_once(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        execution = _execution(db, auth, _config(db, auth.project_id))
+
+        assert api.claim_execution(session=db, execution_id=execution.id) is True
+        assert api.claim_execution(session=db, execution_id=execution.id) is False
+        db.refresh(execution)
+        assert execution.status == AssessmentStatus.PROCESSING
+
+    def test_claim_of_a_missing_run_is_false(self, db) -> None:
+        assert api.claim_execution(session=db, execution_id=10**9) is False
+
+    @pytest.mark.parametrize(
+        "start", [AssessmentStatus.PENDING, AssessmentStatus.PROCESSING]
+    )
+    def test_finish_records_an_unfinished_run_once(self, db, start) -> None:
+        auth = get_user_test_auth_context(db)
+        execution = _execution(db, auth, _config(db, auth.project_id))
+        api.update_status(session=db, obj=execution, status=start)
+
+        finish = {
+            "session": db,
+            "execution_id": execution.id,
+            "status": AssessmentStatus.FAILED,
+            "state": {"stage": "assessment"},
+            "error_message": "boom",
+        }
+        assert api.finish_execution(**finish) is True
+        assert api.finish_execution(**finish | {"error_message": "again"}) is False
+
+        db.refresh(execution)
+        assert execution.status == AssessmentStatus.FAILED
+        assert execution.error_message == "boom"
+        assert execution.execution == {"stage": "assessment"}

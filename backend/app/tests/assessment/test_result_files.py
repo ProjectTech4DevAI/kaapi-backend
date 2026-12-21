@@ -521,3 +521,15 @@ class TestPresignResultFiles:
             files = presign_result_files(session=db, assessment=assessment)
 
         assert files.model_dump(exclude_none=True) == {}
+
+    def test_no_recorded_files_skips_storage(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        assessment, _ = _seed(db, auth)
+
+        with patch(
+            "app.services.assessment.api.result_files.get_cloud_storage"
+        ) as storage:
+            files = presign_result_files(session=db, assessment=assessment)
+
+        storage.assert_not_called()
+        assert files.model_dump(exclude_none=True) == {}

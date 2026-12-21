@@ -1,11 +1,14 @@
 """Tests for the RESPONSE runner (app/services/assessment/api/response.py)."""
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from gevent import Timeout
 
+from app.core.config import settings
 from app.crud.assessment import api
 from app.models.assessment import AssessmentMethod, AssessmentStatus
 from app.models.config.assessment_blob import AssessmentConfigBlob
@@ -32,8 +35,17 @@ class _Dumpable:
         return self._payload
 
 
-def _fake_client(provider: str, text: str = "ok", raise_exc: Exception | None = None):
-    def _create(**_):
+def _fake_client(
+    provider: str,
+    text: str = "ok",
+    raise_exc: Exception | None = None,
+    calls: list | None = None,
+):
+    """A provider client whose ``with_options`` and request kwargs land in ``calls``."""
+    calls = [] if calls is None else calls
+
+    def _create(**kwargs):
+        calls.append(("create", kwargs))
         if raise_exc:
             raise raise_exc
         if provider == "openai":
@@ -42,10 +54,20 @@ def _fake_client(provider: str, text: str = "ok", raise_exc: Exception | None = 
             return _Dumpable({"id": "m1", "content": [{"type": "text", "text": text}]})
         return _Dumpable({"candidates": [{"content": {"parts": [{"text": text}]}}]})
 
+    def _with_options(**options):
+        calls.append(("with_options", options))
+        return client
+
     if provider == "openai":
-        return SimpleNamespace(responses=SimpleNamespace(create=_create))
+        client = SimpleNamespace(
+            responses=SimpleNamespace(create=_create), with_options=_with_options
+        )
+        return client
     if provider == "anthropic":
-        return SimpleNamespace(messages=SimpleNamespace(create=_create))
+        client = SimpleNamespace(
+            messages=SimpleNamespace(create=_create), with_options=_with_options
+        )
+        return client
     genai = SimpleNamespace(models=SimpleNamespace(generate_content=_create))
     return SimpleNamespace(genai=genai) if provider == "google-gcp" else genai
 
@@ -89,7 +111,6 @@ def _seed_response(db, auth, blob):
         state=_bag_for(build_pipeline(blob), total=1),
     )
     api.update_status(session=db, obj=assessment, status=AssessmentStatus.PROCESSING)
-    api.update_status(session=db, obj=execution, status=AssessmentStatus.PROCESSING)
     return assessment, execution
 
 
@@ -102,15 +123,38 @@ def _stage_output(
     return {"output": None if error else out, "error": error}
 
 
-def _run(db, execution_id: int, stage_output) -> list:
+@contextmanager
+def _patched(
+    db, stage_output: Callable = _stage_output, session: Callable | None = None
+) -> Iterator[list]:
+    """Stub the provider stage and the callback; yields every deliver call's kwargs."""
     delivered: list = []
     with (
         patch(_RUN_STAGE, side_effect=lambda **kw: stage_output(kw["stage"])),
         patch(_DELIVER, side_effect=lambda **kw: delivered.append(kw)),
-        patch.object(response, "Session", lambda _: _SessionCtx(db)),
+        patch.object(response, "Session", session or (lambda _: _SessionCtx(db))),
     ):
+        yield delivered
+
+
+def _run(db, execution_id: int, stage_output) -> list:
+    with _patched(db, stage_output) as delivered:
         response.run_response_assessment(execution_id=execution_id)
     return delivered
+
+
+def _tracked_sessions(db, open_sessions: list[int]) -> Callable:
+    """A ``Session`` stand-in that counts the ``with Session(engine)`` blocks open."""
+
+    @contextmanager
+    def _session(_engine):
+        open_sessions[0] += 1
+        try:
+            yield db
+        finally:
+            open_sessions[0] -= 1
+
+    return _session
 
 
 class TestRunStage:
@@ -124,12 +168,16 @@ class TestRunStage:
         raw = _blob_dict(provider=provider)
         raw["assessment"]["params"]["instructions"] = "Grade it."
         blob = AssessmentConfigBlob.model_validate(raw)
-        with patch(
-            _PROVIDER,
-            return_value=SimpleNamespace(client=_fake_client(provider, text="graded")),
+        with (
+            patch(
+                _PROVIDER,
+                return_value=SimpleNamespace(
+                    client=_fake_client(provider, text="graded")
+                ),
+            ),
+            patch.object(response, "Session", lambda _: _SessionCtx(db)),
         ):
             out = response._run_stage(
-                session=db,
                 blob=blob,
                 stage="assessment",
                 row={"a": "one"},
@@ -145,14 +193,18 @@ class TestRunStage:
 
     def test_provider_exception_becomes_the_row_error(self, db) -> None:
         auth = get_user_test_auth_context(db)
-        with patch(
-            _PROVIDER,
-            return_value=SimpleNamespace(
-                client=_fake_client("openai", raise_exc=RuntimeError("rate limited"))
+        with (
+            patch(
+                _PROVIDER,
+                return_value=SimpleNamespace(
+                    client=_fake_client(
+                        "openai", raise_exc=RuntimeError("rate limited")
+                    )
+                ),
             ),
+            patch.object(response, "Session", lambda _: _SessionCtx(db)),
         ):
             out = response._run_stage(
-                session=db,
                 blob=_blob(),
                 stage="assessment",
                 row={"a": "one"},
@@ -361,3 +413,168 @@ class TestOptionalStages:
         verdict = call["result"].output.pre_filter.topic_relevance
         assert verdict.error == "boom"
         assert verdict.verdict is True  # fails open, as in BATCH
+
+
+class TestProviderTimeout:
+    @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+    def test_sdk_clients_get_the_response_timeout(self, db, provider) -> None:
+        auth = get_user_test_auth_context(db)
+        calls: list = []
+        with (
+            patch(
+                _PROVIDER,
+                return_value=SimpleNamespace(
+                    client=_fake_client(provider, calls=calls)
+                ),
+            ),
+            patch.object(response, "Session", lambda _: _SessionCtx(db)),
+        ):
+            response._run_stage(
+                blob=_blob(provider=provider),
+                stage="assessment",
+                row={"a": "one"},
+                organization_id=auth.organization_id,
+                project_id=auth.project_id,
+            )
+
+        timeout = settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
+        assert calls[0] == ("with_options", {"timeout": timeout})
+
+    @pytest.mark.parametrize("provider", ["google-aistudio", "google-gcp"])
+    def test_google_gets_the_response_timeout_in_milliseconds(
+        self, db, provider
+    ) -> None:
+        auth = get_user_test_auth_context(db)
+        calls: list = []
+        with (
+            patch(
+                _PROVIDER,
+                return_value=SimpleNamespace(
+                    client=_fake_client(provider, calls=calls)
+                ),
+            ),
+            patch.object(response, "Session", lambda _: _SessionCtx(db)),
+        ):
+            response._run_stage(
+                blob=_blob(provider=provider),
+                stage="assessment",
+                row={"a": "one"},
+                organization_id=auth.organization_id,
+                project_id=auth.project_id,
+            )
+
+        ((_, kwargs),) = calls
+        timeout = settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
+        assert kwargs["config"]["http_options"] == {"timeout": timeout * 1000}
+
+
+class TestConnectionRelease:
+    def test_provider_call_holds_no_session(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        open_sessions = [0]
+        seen: list[int] = []
+
+        def create(**_):
+            seen.append(open_sessions[0])
+            return _Dumpable({"id": "r1", "output_text": "ok"})
+
+        client = SimpleNamespace(
+            responses=SimpleNamespace(create=create),
+            with_options=lambda **_: client,
+        )
+        with (
+            patch(_PROVIDER, return_value=SimpleNamespace(client=client)),
+            patch.object(response, "Session", _tracked_sessions(db, open_sessions)),
+        ):
+            response._run_stage(
+                blob=_blob(),
+                stage="assessment",
+                row={"a": "one"},
+                organization_id=auth.organization_id,
+                project_id=auth.project_id,
+            )
+
+        assert seen == [0]
+
+    def test_callback_is_sent_with_no_session_open(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        _, execution = _seed_response(db, auth, _blob())
+        open_sessions = [0]
+        seen: list[int] = []
+
+        with (
+            patch(_RUN_STAGE, side_effect=lambda **kw: _stage_output(kw["stage"])),
+            patch(_DELIVER, side_effect=lambda **_: seen.append(open_sessions[0])),
+            patch.object(response, "Session", _tracked_sessions(db, open_sessions)),
+        ):
+            response.run_response_assessment(execution_id=execution.id)
+
+        assert seen == [0]
+
+    def test_callback_uses_the_response_attempt_budget(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        _, execution = _seed_response(db, auth, _blob())
+
+        (call,) = _run(db, execution.id, _stage_output)
+
+        assert (
+            call["max_attempts"] == settings.ASSESSMENT_RESPONSE_CALLBACK_MAX_ATTEMPTS
+        )
+
+
+class TestRedelivery:
+    def test_run_taken_by_a_lost_delivery_fails_without_a_provider_call(
+        self, db
+    ) -> None:
+        auth = get_user_test_auth_context(db)
+        parent, execution = _seed_response(db, auth, _blob())
+        api.update_status(session=db, obj=execution, status=AssessmentStatus.PROCESSING)
+
+        def provider_must_not_run(_stage):
+            raise AssertionError("the provider was called again")
+
+        (call,) = _run(db, execution.id, provider_must_not_run)
+
+        db.refresh(parent)
+        db.refresh(execution)
+        assert parent.status == AssessmentStatus.FAILED
+        assert execution.status == AssessmentStatus.FAILED
+        assert execution.error_message == response.INTERRUPTED_MESSAGE
+        assert call["result"] is None
+        assert call["failure_message"] == response.INTERRUPTED_MESSAGE
+
+    def test_finished_run_is_not_failed_or_delivered_again(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        parent, execution = _seed_response(db, auth, _blob())
+
+        with _patched(db) as delivered:
+            response.run_response_assessment(execution_id=execution.id)
+            response.run_response_assessment(execution_id=execution.id)
+            response.fail_interrupted(execution_id=execution.id)
+
+        db.refresh(parent)
+        assert parent.status == AssessmentStatus.COMPLETED
+        assert len(delivered) == 1
+
+
+class TestFailInterrupted:
+    def test_unclaimed_run_is_failed_and_delivered(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        parent, execution = _seed_response(db, auth, _blob())
+
+        with _patched(db) as delivered:
+            response.fail_interrupted(execution_id=execution.id)
+
+        db.refresh(parent)
+        db.refresh(execution)
+        assert parent.status == AssessmentStatus.FAILED
+        assert execution.execution["stage_status"] == "PENDING"
+        assert execution.execution["error"] == response.INTERRUPTED_MESSAGE
+        (call,) = delivered
+        assert call["failure_message"] == response.INTERRUPTED_MESSAGE
+
+    def test_missing_run_is_a_no_op(self, db) -> None:
+        with _patched(db) as delivered:
+            response.fail_interrupted(execution_id=10**9)
+
+        assert delivered == []

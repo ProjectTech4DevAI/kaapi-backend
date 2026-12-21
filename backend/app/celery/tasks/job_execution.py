@@ -306,6 +306,17 @@ def run_assessment_response(self, execution_id: int, trace_id: str, **kwargs):
     return run_response_assessment(execution_id=execution_id)
 
 
+@celery_app.task(queue="default", priority=2)
+def fail_assessment_response(
+    failed_task_id: str, *, execution_id: int, trace_id: str
+) -> None:
+    """link_error handler of run_assessment_response: fail the run its task left unfinished."""
+    from app.services.assessment.api.response import fail_interrupted
+
+    _set_trace(trace_id)
+    fail_interrupted(execution_id=execution_id)
+
+
 @celery_app.task(
     bind=True,
     queue=DEDUP_QUEUE,

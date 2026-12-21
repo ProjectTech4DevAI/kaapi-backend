@@ -73,3 +73,33 @@ class TestDeliver:
 
         assert sent is True
         assert send_callback.call_args.args[1]["metadata"] is None
+
+    def test_passes_max_attempts_to_send_callback(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        assessment, _ = _seed(db, auth)
+
+        with (
+            patch(
+                "app.services.assessment.api.callbacks.get_webhook_secret",
+                return_value=None,
+            ),
+            patch(
+                "app.services.assessment.api.callbacks.presign_result_files",
+                return_value=None,
+            ),
+            patch(
+                "app.services.assessment.api.callbacks.send_callback",
+                return_value=True,
+            ) as send_callback,
+        ):
+            deliver(
+                session=db,
+                assessment=assessment,
+                result=_result(),
+                callback_url="https://client.example/webhook",
+                request_metadata=None,
+                failure_message=None,
+                max_attempts=2,
+            )
+
+        assert send_callback.call_args.kwargs["max_attempts"] == 2

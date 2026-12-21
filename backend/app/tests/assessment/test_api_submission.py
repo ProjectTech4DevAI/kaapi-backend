@@ -155,7 +155,7 @@ class TestSubmit:
             )
 
         assert response.status == AssessmentStatus.PROCESSING
-        task.delay.assert_called_once()
+        task.apply_async.assert_called_once()
         assessment = db.get(Assessment, response.assessment_id)
         assert assessment.method == AssessmentMethod.RESPONSE
         assert assessment.input == {"data": {"a": "one"}}
@@ -165,7 +165,11 @@ class TestSubmit:
         )
         assert execution.total_items == 1
         assert execution.execution["gate_passed"] == [True]
-        assert task.delay.call_args.kwargs["execution_id"] == execution.id
+        dispatch = task.apply_async.call_args.kwargs
+        assert dispatch["kwargs"]["execution_id"] == execution.id
+        errback = dispatch["link_error"]
+        assert errback.task.endswith("fail_assessment_response")
+        assert errback.kwargs == dispatch["kwargs"]
 
     def test_response_without_callback_url_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="needs a callback_url"):

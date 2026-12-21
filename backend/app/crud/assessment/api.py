@@ -221,6 +221,60 @@ def update_status(
     return obj
 
 
+def _move_execution(
+    *,
+    session: Session,
+    execution_id: int,
+    from_statuses: tuple[AssessmentStatus, ...],
+    values: dict[str, AssessmentStatus | BatchRunState | str | None],
+) -> bool:
+    """One conditional UPDATE, so of two deliveries of a task only one moves the run."""
+    moved = session.exec(
+        update(AssessmentRun)
+        .where(
+            col(AssessmentRun.id) == execution_id,
+            col(AssessmentRun.status).in_(from_statuses),
+        )
+        .values(**values, updated_at=now())
+    )
+    session.commit()
+    return moved.rowcount == 1
+
+
+def claim_execution(*, session: Session, execution_id: int) -> bool:
+    """Take a PENDING run as PROCESSING; False when another delivery already took it."""
+    claimed = _move_execution(
+        session=session,
+        execution_id=execution_id,
+        from_statuses=(AssessmentStatus.PENDING,),
+        values={"status": AssessmentStatus.PROCESSING},
+    )
+    logger.info(f"[claim_execution] execution_id: {execution_id} | claimed: {claimed}")
+    return claimed
+
+
+def finish_execution(
+    *,
+    session: Session,
+    execution_id: int,
+    status: AssessmentStatus,
+    state: BatchRunState,
+    error_message: str | None,
+) -> bool:
+    """Record an unfinished run's outcome; False when another delivery already finished it."""
+    finished = _move_execution(
+        session=session,
+        execution_id=execution_id,
+        from_statuses=(AssessmentStatus.PENDING, AssessmentStatus.PROCESSING),
+        values={"status": status, "execution": state, "error_message": error_message},
+    )
+    logger.info(
+        f"[finish_execution] execution_id: {execution_id} | status: {status} | "
+        f"finished: {finished}"
+    )
+    return finished
+
+
 def _batch_conditions(
     *,
     organization_id: int,

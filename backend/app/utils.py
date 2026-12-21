@@ -600,6 +600,7 @@ def send_callback(
     organization_id: int | None = None,
     request_metadata: dict[str, Any] | None = None,
     session: requests.Session | None = None,
+    max_attempts: int = CALLBACK_MAX_ATTEMPTS,
 ) -> bool:
     """
     Send results to the callback URL (synchronously) with SSRF protection.
@@ -624,6 +625,7 @@ def send_callback(
         webhook_secret: If provided, sign the request with HMAC-SHA256 and
             attach X-Webhook-Signature / X-Webhook-Timestamp headers.
         session: Caller-owned keep-alive session; None opens a fresh one per attempt.
+        max_attempts: Delivery attempts before giving up.
 
     Returns:
         bool: True if callback succeeded, False once retries are exhausted
@@ -659,7 +661,7 @@ def send_callback(
     # concurrent gevent greenlets, so the attempt count would be wrong.
     try:
         for attempt in Retrying(
-            stop=stop_after_attempt(CALLBACK_MAX_ATTEMPTS),
+            stop=stop_after_attempt(max_attempts),
             wait=wait_exponential(max=CALLBACK_RETRY_WAIT_MAX_SECONDS),
             retry=retry_if_exception_type(requests.RequestException),
             reraise=True,
