@@ -7,12 +7,17 @@ the callback, and a redelivered task never calls the provider again.
 
 import logging
 import math
+import time
 from functools import partial
 from http import HTTPStatus
 from typing import Any, cast
 from uuid import UUID
 
+import anthropic
+import httpx
+import openai
 from gevent import Timeout
+from google.genai import errors as genai_errors
 from sqlmodel import Session
 
 from app.core.config import settings
@@ -57,32 +62,58 @@ INTERRUPTED_MESSAGE = (
 )
 
 
-def _call_openai(client: Any, request: dict[str, Any]) -> dict[str, Any]:
-    # No SDK retries: a retry after a timeout would run past the call's budget.
-    response = client.with_options(
-        timeout=settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS, max_retries=0
-    ).responses.create(**request["body"])
+def _is_transient(exc: BaseException) -> bool:
+    """Rate limit, 5xx or a dropped connection: worth another attempt while the budget lasts."""
+    if isinstance(exc, genai_errors.ClientError):
+        return exc.code == HTTPStatus.TOO_MANY_REQUESTS
+    return isinstance(
+        exc,
+        (
+            openai.RateLimitError,
+            openai.InternalServerError,
+            openai.APIConnectionError,
+            anthropic.RateLimitError,
+            anthropic.InternalServerError,
+            anthropic.OverloadedError,
+            anthropic.APIConnectionError,
+            genai_errors.ServerError,
+            httpx.TransportError,
+        ),
+    )
+
+
+# SDK retries are off at every call site; _call_provider retries within one budget instead.
+def _call_openai(
+    client: Any, request: dict[str, Any], timeout: float
+) -> dict[str, Any]:
+    response = client.with_options(timeout=timeout, max_retries=0).responses.create(
+        **request["body"]
+    )
     body = response.model_dump(mode="json")
     return {"response": {"status_code": HTTPStatus.OK, "body": body}}
 
 
-def _call_anthropic(client: Any, request: dict[str, Any]) -> dict[str, Any]:
+def _call_anthropic(
+    client: Any, request: dict[str, Any], timeout: float
+) -> dict[str, Any]:
     # The batch API injects max_tokens at batch level; a single call must carry it.
     params = {"max_tokens": DEFAULT_ASSESSMENT_BATCH_MAX_TOKENS, **request["params"]}
-    response = client.with_options(
-        timeout=settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS, max_retries=0
-    ).messages.create(**params)
+    response = client.with_options(timeout=timeout, max_retries=0).messages.create(
+        **params
+    )
     return {"response": response.model_dump(mode="json")}
 
 
-def _call_google(client: Any, model: str, request: dict[str, Any]) -> dict[str, Any]:
+def _call_google(
+    client: Any, model: str, request: dict[str, Any], timeout: float
+) -> dict[str, Any]:
     body = request["request"]
     config = dict(body.get("generationConfig", {}))
     if "systemInstruction" in body:
         config["systemInstruction"] = body["systemInstruction"]
     # google-genai takes the timeout in milliseconds; without retry_options it uses the client's retries.
     config["http_options"] = {
-        "timeout": settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS * 1000,
+        "timeout": math.ceil(timeout * 1000),
         "retry_options": {"attempts": 1},
     }
     response = client.models.generate_content(
@@ -91,17 +122,47 @@ def _call_google(client: Any, model: str, request: dict[str, Any]) -> dict[str, 
     return {"response": response.model_dump(mode="json", by_alias=True)}
 
 
+def _dispatch(
+    provider_name: str, client: Any, model: str, request: dict[str, Any], timeout: float
+) -> dict[str, Any]:
+    if provider_name == LLMProvider.OPENAI:
+        return _call_openai(client, request, timeout)
+    if provider_name == LLMProvider.ANTHROPIC:
+        return _call_anthropic(client, request, timeout)
+    if provider_name == LLMProvider.GOOGLE_GCP:
+        return _call_google(client.genai, model, request, timeout)
+    return _call_google(client, model, request, timeout)
+
+
 def _call_provider(
     provider_name: str, client: Any, model: str, request: dict[str, Any]
 ) -> dict[str, Any]:
-    """Send one batch-shaped request; the raw response comes back in batch-result shape."""
-    if provider_name == LLMProvider.OPENAI:
-        return _call_openai(client, request)
-    if provider_name == LLMProvider.ANTHROPIC:
-        return _call_anthropic(client, request)
-    if provider_name == LLMProvider.GOOGLE_GCP:
-        return _call_google(client.genai, model, request)
-    return _call_google(client, model, request)
+    """Send one batch-shaped request; the raw response comes back in batch-result shape.
+
+    Transient errors are retried, but every attempt shares one ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS budget.
+    """
+    deadline = time.monotonic() + settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
+    attempt = 1
+    while True:
+        try:
+            return _dispatch(
+                provider_name, client, model, request, deadline - time.monotonic()
+            )
+        except Exception as exc:
+            backoff = attempt
+            out_of_budget = deadline - time.monotonic() <= backoff
+            if (
+                attempt >= settings.ASSESSMENT_RESPONSE_PROVIDER_MAX_ATTEMPTS
+                or out_of_budget
+                or not _is_transient(exc)
+            ):
+                raise
+            logger.warning(
+                f"[_call_provider] Transient provider error, retrying | "
+                f"provider: {provider_name} | attempt: {attempt} | error: {type(exc).__name__}"
+            )
+            time.sleep(backoff)
+            attempt += 1
 
 
 def _run_stage(

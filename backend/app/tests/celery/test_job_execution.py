@@ -192,7 +192,7 @@ class TestFailAssessmentResponse:
 
         assert received == [7]
 
-    def test_retries_while_the_run_may_still_be_running(self):
+    def test_reenqueues_while_the_run_may_still_be_running(self):
         with (
             patch.object(job_execution, "_set_trace", lambda trace_id: None),
             patch(
@@ -200,17 +200,17 @@ class TestFailAssessmentResponse:
                 return_value=42,
             ),
             patch.object(
-                job_execution.fail_assessment_response,
-                "retry",
-                side_effect=RuntimeError("retry"),
-            ) as retry,
+                job_execution.fail_assessment_response, "apply_async"
+            ) as apply_async,
+            patch.object(job_execution.fail_assessment_response, "retry") as retry,
         ):
-            with pytest.raises(RuntimeError, match="retry"):
-                job_execution.fail_assessment_response(
-                    "failed-task-id", execution_id=7, trace_id="trace-1"
-                )
+            job_execution.fail_assessment_response(
+                "failed-task-id", execution_id=7, trace_id="trace-1"
+            )
 
-        assert retry.call_args.kwargs["countdown"] == 42
+        retry.assert_not_called()
+        assert apply_async.call_args.kwargs["countdown"] == 42
+        assert apply_async.call_args.kwargs["args"] == ["failed-task-id"]
 
 
 class TestRunChatbotSessionMessage:

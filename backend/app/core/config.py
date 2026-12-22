@@ -274,6 +274,7 @@ class Settings(BaseSettings):
 
     # RESPONSE assessment only; every other caller keeps the SDK defaults.
     ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS: int = Field(default=60, gt=0)
+    ASSESSMENT_RESPONSE_PROVIDER_MAX_ATTEMPTS: int = Field(default=3, ge=1)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

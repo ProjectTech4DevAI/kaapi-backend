@@ -6,8 +6,10 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 import pytest
 from gevent import Timeout
+from google.genai import errors as genai_errors
 
 from app.core.config import settings
 from app.core.util import now
@@ -440,7 +442,9 @@ class TestProviderTimeout:
             )
 
         timeout = settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
-        assert calls[0] == ("with_options", {"timeout": timeout, "max_retries": 0})
+        kind, options = calls[0]
+        assert kind == "with_options" and options["max_retries"] == 0
+        assert timeout - 1 < options["timeout"] <= timeout
 
     @pytest.mark.parametrize("provider", ["google-aistudio", "google-gcp"])
     def test_google_gets_the_response_timeout_in_milliseconds(
@@ -467,10 +471,73 @@ class TestProviderTimeout:
 
         ((_, kwargs),) = calls
         timeout = settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
-        assert kwargs["config"]["http_options"] == {
-            "timeout": timeout * 1000,
-            "retry_options": {"attempts": 1},
-        }
+        http_options = kwargs["config"]["http_options"]
+        assert (timeout - 1) * 1000 < http_options["timeout"] <= timeout * 1000
+        assert http_options["retry_options"] == {"attempts": 1}
+
+
+class TestProviderRetries:
+    @staticmethod
+    def _flaky(failures: list[Exception]) -> tuple[SimpleNamespace, list]:
+        """An OpenAI-shaped client that raises ``failures`` in order, then succeeds."""
+        calls: list = []
+
+        def create(**_):
+            calls.append(1)
+            if failures:
+                raise failures.pop(0)
+            return _Dumpable({"id": "r1", "output_text": "ok"})
+
+        client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        client.with_options = lambda **_: client
+        return client, calls
+
+    def test_transient_error_is_retried_within_the_budget(self) -> None:
+        client, calls = self._flaky([httpx.ConnectError("reset")])
+        with patch.object(response.time, "sleep"):
+            out = response._call_provider("openai", client, "m", {"body": {}})
+
+        assert len(calls) == 2
+        assert out["response"]["body"]["output_text"] == "ok"
+
+    def test_non_transient_error_is_not_retried(self) -> None:
+        client, calls = self._flaky([ValueError("bad request")])
+        with pytest.raises(ValueError), patch.object(response.time, "sleep"):
+            response._call_provider("openai", client, "m", {"body": {}})
+
+        assert len(calls) == 1
+
+    def test_attempts_are_capped(self) -> None:
+        attempts = settings.ASSESSMENT_RESPONSE_PROVIDER_MAX_ATTEMPTS
+        client, calls = self._flaky([httpx.ConnectError("reset")] * (attempts + 1))
+        with pytest.raises(httpx.ConnectError), patch.object(response.time, "sleep"):
+            response._call_provider("openai", client, "m", {"body": {}})
+
+        assert len(calls) == attempts
+
+    def test_no_retry_once_the_budget_is_spent(self) -> None:
+        client, calls = self._flaky([httpx.ConnectError("reset")])
+        with (
+            patch.object(settings, "ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS", 1),
+            patch.object(response.time, "sleep"),
+            pytest.raises(httpx.ConnectError),
+        ):
+            response._call_provider("openai", client, "m", {"body": {}})
+
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize(
+        ("exc", "transient"),
+        [
+            (genai_errors.ClientError(429, {"error": {"message": "slow down"}}), True),
+            (genai_errors.ClientError(400, {"error": {"message": "bad"}}), False),
+            (genai_errors.ServerError(503, {"error": {"message": "down"}}), True),
+            (httpx.ReadError("reset"), True),
+            (ValueError("x"), False),
+        ],
+    )
+    def test_is_transient(self, exc: Exception, transient: bool) -> None:
+        assert response._is_transient(exc) is transient
 
 
 class TestConnectionRelease:
