@@ -27,9 +27,16 @@ def get_or_set_json(
         cached = _redis.get(key)
         if isinstance(cached, str):
             return json.loads(cached)
-    except (redis.RedisError, ValueError):
+    except redis.RedisError:
+        # Skip the write too, so an unreachable Redis costs one timeout, not two.
         logger.warning(
             f"[get_or_set_json] Cache read failed, loading from source | key: {key}",
+            exc_info=True,
+        )
+        return load()
+    except ValueError:
+        logger.warning(
+            f"[get_or_set_json] Cached value is not JSON, reloading | key: {key}",
             exc_info=True,
         )
 

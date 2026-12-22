@@ -47,6 +47,18 @@ class TestGetOrSetJson:
 
         assert cache.get_or_set_json("k", 60, lambda: "fresh") == "fresh"
 
+    def test_failed_read_skips_the_write(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        writes: list[str] = []
+
+        class _ReadFails(_DownRedis):
+            def set(self, key: str, value: str, ex: int | None = None) -> None:
+                writes.append(key)
+
+        monkeypatch.setattr(cache, "_redis", _ReadFails())
+
+        assert cache.get_or_set_json("k", 60, lambda: "fresh") == "fresh"
+        assert writes == []
+
     def test_loader_error_propagates_and_caches_nothing(self, isolated_cache) -> None:
         def failing() -> None:
             raise LookupError("not found")
