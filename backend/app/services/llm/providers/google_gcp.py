@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import re
 import uuid
 from typing import Any, NamedTuple
 
@@ -37,7 +38,7 @@ from app.models.llm.constants import (
     CompletionType,
 )
 from app.models.llm.response import AudioContent, AudioOutput
-from app.models.provider_credentials import GoogleGcpCredentials
+from app.models.provider_credentials import GCP_LOCATION_PATTERN, GoogleGcpCredentials
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,21 @@ def _parse_sa_info(value: Any) -> dict | None:
     return None
 
 
+def _require_valid_location(location: str) -> str:
+    """Reject a location that is not a bare region name; it becomes part of the Vertex hostname."""
+    if not re.fullmatch(GCP_LOCATION_PATTERN, location):
+        raise ValueError(
+            "[KAAPI] google-gcp location must be a GCP region name such as "
+            "'us-central1' (code: 400)"
+        )
+    return location
+
+
+def vertex_endpoint(location: str) -> str:
+    """Base URL of the Vertex AI API in one region."""
+    return f"https://{_require_valid_location(location)}-aiplatform.googleapis.com"
+
+
 class ResolvedGcpCredentials(NamedTuple):
     sa_info: dict
     project_id: str | None
@@ -91,8 +107,10 @@ def resolve_gcp_credentials(credentials: dict[str, Any]) -> ResolvedGcpCredentia
         sa_info=sa_info,
         project_id=credentials.get("project_id") or sa_info.get("project_id"),
         # Rows saved before the model default existed have no location.
-        location=credentials.get("location")
-        or GoogleGcpCredentials.model_fields["location"].default,
+        location=_require_valid_location(
+            credentials.get("location")
+            or GoogleGcpCredentials.model_fields["location"].default
+        ),
         gcs_bucket=credentials.get("gcs_bucket") or None,
     )
 

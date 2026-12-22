@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, Field, HttpUrl, JsonValue
@@ -8,6 +9,8 @@ from app.models.assessment.assessment import AssessmentConfigRef, AssessmentStat
 
 MIN_SIMILARITY_SCORE = 1
 MAX_SIMILARITY_SCORE = 5
+# The corpus path's project and location go into the Vertex request URL.
+RAG_CORPUS_PATTERN = r"^projects/[a-z0-9-]+/locations/[a-z0-9-]+/ragCorpora/\d+$"
 
 
 class DetectionLevel(StrEnum):
@@ -68,7 +71,9 @@ class DetectionParams(BaseModel):
     """What a check reads from its config's assessment params; anything else is the user's."""
 
     model: str
-    knowledge_base_ids: list[str] = Field(min_length=1)
+    knowledge_base_ids: list[Annotated[str, Field(pattern=RAG_CORPUS_PATTERN)]] = Field(
+        min_length=1
+    )
     max_num_results: int = Field(ge=1)
     json_output_schema: OutputSchema
 

@@ -4,6 +4,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+# location becomes part of the Vertex hostname, so only a bare region name is allowed.
+GCP_LOCATION_PATTERN = r"^[a-z0-9-]+$"
+
 
 class Provider(str, Enum):
     """Enumeration of supported credential providers."""
@@ -67,7 +70,11 @@ class GoogleGcpCredentials(ProviderCredentialsBase):
         default=None,
         description="GCP project ID billed for usage; defaults to sa_key's project",
     )
-    location: str = Field(default="global", description="GCP region/location")
+    location: str = Field(
+        default="global",
+        pattern=GCP_LOCATION_PATTERN,
+        description="GCP region/location",
+    )
     gcs_bucket: str | None = Field(
         default=None, description="GCS bucket for STT audio staging and batch jobs"
     )
