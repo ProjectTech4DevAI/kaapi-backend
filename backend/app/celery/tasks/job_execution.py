@@ -306,9 +306,10 @@ def run_assessment_response(self, execution_id: int, trace_id: str, **kwargs):
     _set_trace(trace_id)
     recheck_in = run_response_assessment(execution_id=execution_id)
     if recheck_in is not None:
-        fail_assessment_response.apply_async(
-            args=[self.request.id],
-            kwargs={"execution_id": execution_id, "trace_id": trace_id},
+        _schedule_response_recheck(
+            self.request.id,
+            execution_id=execution_id,
+            trace_id=trace_id,
             countdown=recheck_in,
         )
 
@@ -331,7 +332,24 @@ def fail_assessment_response(
     _set_trace(trace_id)
     recheck_in = fail_interrupted(execution_id=execution_id)
     if recheck_in is not None:
-        raise self.retry(countdown=recheck_in)
+        # A fresh task, so the recheck does not spend the OperationalError retry budget.
+        _schedule_response_recheck(
+            failed_task_id,
+            execution_id=execution_id,
+            trace_id=trace_id,
+            countdown=recheck_in,
+        )
+
+
+def _schedule_response_recheck(
+    failed_task_id: str, *, execution_id: int, trace_id: str, countdown: int
+) -> None:
+    """Run fail_assessment_response once the run would count as abandoned."""
+    fail_assessment_response.apply_async(
+        args=[failed_task_id],
+        kwargs={"execution_id": execution_id, "trace_id": trace_id},
+        countdown=countdown,
+    )
 
 
 @celery_app.task(
