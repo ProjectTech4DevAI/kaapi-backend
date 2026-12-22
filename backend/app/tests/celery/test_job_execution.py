@@ -156,6 +156,25 @@ class TestRunAssessmentResponse:
 
         assert received == [7]
 
+    def test_schedules_a_recheck_when_the_run_may_still_be_running(self):
+        with (
+            patch.object(job_execution, "_set_trace", lambda trace_id: None),
+            patch(
+                "app.services.assessment.api.response.run_response_assessment",
+                return_value=42,
+            ),
+            patch.object(
+                job_execution.fail_assessment_response, "apply_async"
+            ) as apply_async,
+        ):
+            job_execution.run_assessment_response(execution_id=7, trace_id="trace-1")
+
+        assert apply_async.call_args.kwargs["countdown"] == 42
+        assert apply_async.call_args.kwargs["kwargs"] == {
+            "execution_id": 7,
+            "trace_id": "trace-1",
+        }
+
 
 class TestFailAssessmentResponse:
     def test_fails_the_interrupted_execution(self):
@@ -172,6 +191,26 @@ class TestFailAssessmentResponse:
             )
 
         assert received == [7]
+
+    def test_retries_while_the_run_may_still_be_running(self):
+        with (
+            patch.object(job_execution, "_set_trace", lambda trace_id: None),
+            patch(
+                "app.services.assessment.api.response.fail_interrupted",
+                return_value=42,
+            ),
+            patch.object(
+                job_execution.fail_assessment_response,
+                "retry",
+                side_effect=RuntimeError("retry"),
+            ) as retry,
+        ):
+            with pytest.raises(RuntimeError, match="retry"):
+                job_execution.fail_assessment_response(
+                    "failed-task-id", execution_id=7, trace_id="trace-1"
+                )
+
+        assert retry.call_args.kwargs["countdown"] == 42
 
 
 class TestRunChatbotSessionMessage:
