@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ import pytest
 from gevent import Timeout
 
 from app.core.config import settings
+from app.core.util import now
 from app.crud.assessment import api
 from app.models.assessment import AssessmentMethod, AssessmentStatus
 from app.models.config.assessment_blob import AssessmentConfigBlob
@@ -438,7 +440,7 @@ class TestProviderTimeout:
             )
 
         timeout = settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
-        assert calls[0] == ("with_options", {"timeout": timeout})
+        assert calls[0] == ("with_options", {"timeout": timeout, "max_retries": 0})
 
     @pytest.mark.parametrize("provider", ["google-aistudio", "google-gcp"])
     def test_google_gets_the_response_timeout_in_milliseconds(
@@ -465,7 +467,10 @@ class TestProviderTimeout:
 
         ((_, kwargs),) = calls
         timeout = settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
-        assert kwargs["config"]["http_options"] == {"timeout": timeout * 1000}
+        assert kwargs["config"]["http_options"] == {
+            "timeout": timeout * 1000,
+            "retry_options": {"attempts": 1},
+        }
 
 
 class TestConnectionRelease:
@@ -511,15 +516,13 @@ class TestConnectionRelease:
 
         assert seen == [0]
 
-    def test_callback_uses_the_response_attempt_budget(self, db) -> None:
-        auth = get_user_test_auth_context(db)
-        _, execution = _seed_response(db, auth, _blob())
 
-        (call,) = _run(db, execution.id, _stage_output)
-
-        assert (
-            call["max_attempts"] == settings.ASSESSMENT_RESPONSE_CALLBACK_MAX_ATTEMPTS
-        )
+def _processing(db, execution, *, idle_seconds: int) -> None:
+    """Mark the run PROCESSING, last touched ``idle_seconds`` ago."""
+    execution.status = AssessmentStatus.PROCESSING
+    execution.updated_at = now() - timedelta(seconds=idle_seconds)
+    db.add(execution)
+    db.commit()
 
 
 class TestRedelivery:
@@ -528,7 +531,7 @@ class TestRedelivery:
     ) -> None:
         auth = get_user_test_auth_context(db)
         parent, execution = _seed_response(db, auth, _blob())
-        api.update_status(session=db, obj=execution, status=AssessmentStatus.PROCESSING)
+        _processing(db, execution, idle_seconds=settings.CELERY_TASK_TIME_LIMIT + 1)
 
         def provider_must_not_run(_stage):
             raise AssertionError("the provider was called again")
@@ -542,6 +545,21 @@ class TestRedelivery:
         assert execution.error_message == response.INTERRUPTED_MESSAGE
         assert call["result"] is None
         assert call["failure_message"] == response.INTERRUPTED_MESSAGE
+
+    def test_run_still_running_elsewhere_is_left_alone(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        parent, execution = _seed_response(db, auth, _blob())
+        _processing(db, execution, idle_seconds=10)
+
+        with _patched(db) as delivered:
+            recheck_in = response.run_response_assessment(execution_id=execution.id)
+
+        db.refresh(parent)
+        db.refresh(execution)
+        assert execution.status == AssessmentStatus.PROCESSING
+        assert parent.status == AssessmentStatus.PROCESSING
+        assert delivered == []
+        assert 0 < recheck_in <= settings.CELERY_TASK_TIME_LIMIT - 10
 
     def test_finished_run_is_not_failed_or_delivered_again(self, db) -> None:
         auth = get_user_test_auth_context(db)
@@ -575,6 +593,19 @@ class TestFailInterrupted:
 
     def test_missing_run_is_a_no_op(self, db) -> None:
         with _patched(db) as delivered:
-            response.fail_interrupted(execution_id=10**9)
+            assert response.fail_interrupted(execution_id=10**9) is None
 
         assert delivered == []
+
+    def test_abandoned_run_is_failed_and_delivered(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        parent, execution = _seed_response(db, auth, _blob())
+        _processing(db, execution, idle_seconds=settings.CELERY_TASK_TIME_LIMIT + 1)
+
+        with _patched(db) as delivered:
+            assert response.fail_interrupted(execution_id=execution.id) is None
+
+        db.refresh(parent)
+        assert parent.status == AssessmentStatus.FAILED
+        (call,) = delivered
+        assert call["failure_message"] == response.INTERRUPTED_MESSAGE

@@ -194,14 +194,3 @@ def test_log_write_failure_does_not_change_outcome(
         assert send_callback(callback_url, {"x": 1}) is True
 
     assert _logs(db, callback_url) == []
-
-
-def test_max_attempts_caps_delivery_attempts(db: Session, callback_url: str) -> None:
-    with patch(
-        "app.utils._post_callback", side_effect=requests.ConnectionError("refused")
-    ) as post:
-        assert send_callback(callback_url, {"x": 1}, max_attempts=2) is False
-
-    assert post.call_count == 2
-    [log] = _logs(db, callback_url)
-    assert log.attempt_count == 2

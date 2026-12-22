@@ -18,7 +18,7 @@ from app.models.assessment import (
 )
 from app.models.webhook_log import WebhookResourceTypeEnum
 from app.services.assessment.api.result_files import presign_result_files
-from app.utils import CALLBACK_MAX_ATTEMPTS, get_webhook_secret, send_callback
+from app.utils import get_webhook_secret, send_callback
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,6 @@ def deliver(
     callback_url: str,
     request_metadata: dict[str, JsonValue] | None,
     failure_message: str | None,
-    max_attempts: int = CALLBACK_MAX_ATTEMPTS,
 ) -> bool:
     """POST the assessment result to ``callback_url`` (HMAC-signed). Returns whether it was sent.
 
@@ -73,7 +72,6 @@ def deliver(
         project_id=assessment.project_id,
         organization_id=assessment.organization_id,
         request_metadata=request_metadata,
-        max_attempts=max_attempts,
     )
     logger.info(
         "[deliver] Callback %s | assessment_id=%s | status=%s | files=%s",

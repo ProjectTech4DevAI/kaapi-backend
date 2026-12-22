@@ -6,6 +6,7 @@ the callback, and a redelivered task never calls the provider again.
 """
 
 import logging
+import math
 from functools import partial
 from http import HTTPStatus
 from typing import Any, cast
@@ -16,6 +17,7 @@ from sqlmodel import Session
 
 from app.core.config import settings
 from app.core.db import engine
+from app.core.util import now
 from app.crud.assessment import api
 from app.models.assessment import (
     Assessment,
@@ -56,8 +58,9 @@ INTERRUPTED_MESSAGE = (
 
 
 def _call_openai(client: Any, request: dict[str, Any]) -> dict[str, Any]:
+    # No SDK retries: a retry after a timeout would run past the call's budget.
     response = client.with_options(
-        timeout=settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
+        timeout=settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS, max_retries=0
     ).responses.create(**request["body"])
     body = response.model_dump(mode="json")
     return {"response": {"status_code": HTTPStatus.OK, "body": body}}
@@ -67,7 +70,7 @@ def _call_anthropic(client: Any, request: dict[str, Any]) -> dict[str, Any]:
     # The batch API injects max_tokens at batch level; a single call must carry it.
     params = {"max_tokens": DEFAULT_ASSESSMENT_BATCH_MAX_TOKENS, **request["params"]}
     response = client.with_options(
-        timeout=settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS
+        timeout=settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS, max_retries=0
     ).messages.create(**params)
     return {"response": response.model_dump(mode="json")}
 
@@ -77,9 +80,10 @@ def _call_google(client: Any, model: str, request: dict[str, Any]) -> dict[str, 
     config = dict(body.get("generationConfig", {}))
     if "systemInstruction" in body:
         config["systemInstruction"] = body["systemInstruction"]
-    # google-genai takes the timeout in milliseconds.
+    # google-genai takes the timeout in milliseconds; without retry_options it uses the client's retries.
     config["http_options"] = {
-        "timeout": settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS * 1000
+        "timeout": settings.ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS * 1000,
+        "retry_options": {"attempts": 1},
     }
     response = client.models.generate_content(
         model=model, contents=body["contents"], config=config
@@ -246,13 +250,13 @@ def _finalize(
         if not api.finish_execution(
             session=session,
             execution_id=execution_id,
+            assessment_id=assessment_id,
             status=status,
             state=state,
             error_message=message,
         ):
             return False
         assessment = session.get_one(Assessment, assessment_id)
-        api.update_status(session=session, obj=assessment, status=status)
 
     # A RESPONSE run records no result files, so deliver never uses the closed session.
     deliver(
@@ -262,7 +266,6 @@ def _finalize(
         callback_url=cast(str, state["callback_url"]),
         request_metadata=state["request_metadata"],
         failure_message=failure,
-        max_attempts=settings.ASSESSMENT_RESPONSE_CALLBACK_MAX_ATTEMPTS,
     )
     return True
 
@@ -276,13 +279,15 @@ def _claim(execution_id: int) -> tuple[AssessmentRun, Assessment] | None:
         return execution, session.get_one(Assessment, execution.assessment_id)
 
 
-def run_response_assessment(*, execution_id: int) -> None:
-    """Assess one row, record the run and deliver the result or the failure by callback."""
+def run_response_assessment(*, execution_id: int) -> int | None:
+    """Assess one row, record the run and deliver the result or the failure by callback.
+
+    A redelivery returns fail_interrupted's recheck delay when the first worker may still be running.
+    """
     claimed = _claim(execution_id)
     if claimed is None:
-        # Only a redelivery finds the run already taken: finished, or lost mid-run.
-        fail_interrupted(execution_id=execution_id)
-        return
+        # Only a redelivery finds the run already taken: finished, still running, or lost mid-run.
+        return fail_interrupted(execution_id=execution_id)
     execution, assessment = claimed
 
     state = cast(BatchRunState, dict(execution.execution or {}))
@@ -309,14 +314,27 @@ def run_response_assessment(*, execution_id: int) -> None:
         result=result,
         failure=failure,
     )
+    return None
 
 
-def fail_interrupted(*, execution_id: int) -> None:
-    """Fail a run its worker left unfinished and deliver that outcome; no-op once the run has finished."""
+def fail_interrupted(*, execution_id: int) -> int | None:
+    """Fail a run its worker abandoned and deliver that outcome; no-op once the run has finished.
+
+    A PROCESSING run touched within CELERY_TASK_TIME_LIMIT may still have a live worker:
+    it is left alone and the seconds until it counts as abandoned are returned.
+    """
     with Session(engine) as session:
         execution = session.get(AssessmentRun, execution_id)
         if execution is None:
-            return
+            return None
+        if execution.status == AssessmentStatus.PROCESSING:
+            idle = (now() - execution.updated_at).total_seconds()
+            if idle < settings.CELERY_TASK_TIME_LIMIT:
+                logger.info(
+                    f"[fail_interrupted] Run may still be running; rechecking later | "
+                    f"execution_id: {execution_id}"
+                )
+                return math.ceil(settings.CELERY_TASK_TIME_LIMIT - idle)
         state = cast(BatchRunState, dict(execution.execution or {}))
         assessment_id = execution.assessment_id
 
@@ -333,3 +351,4 @@ def fail_interrupted(*, execution_id: int) -> None:
             f"[fail_interrupted] Worker stopped before finishing; run failed | "
             f"execution_id: {execution_id}"
         )
+    return None

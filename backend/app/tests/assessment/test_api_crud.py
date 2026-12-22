@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from app.crud.assessment import api
 from app.models.assessment import (
+    Assessment,
     AssessmentMethod,
     AssessmentStatus,
     BatchInput,
@@ -599,6 +600,7 @@ class TestClaimAndFinishExecution:
         finish = {
             "session": db,
             "execution_id": execution.id,
+            "assessment_id": execution.assessment_id,
             "status": AssessmentStatus.FAILED,
             "state": {"stage": "assessment"},
             "error_message": "boom",
@@ -609,4 +611,7 @@ class TestClaimAndFinishExecution:
         db.refresh(execution)
         assert execution.status == AssessmentStatus.FAILED
         assert execution.error_message == "boom"
+        assert db.get(Assessment, execution.assessment_id).status == (
+            AssessmentStatus.FAILED
+        )
         assert execution.execution == {"stage": "assessment"}

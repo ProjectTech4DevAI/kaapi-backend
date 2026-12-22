@@ -272,9 +272,8 @@ class Settings(BaseSettings):
     # How long, per API worker process, a verified API key skips the bcrypt check.
     API_KEY_CACHE_SECONDS: int = 300
 
-    # RESPONSE assessment only; every other caller keeps the SDK and callback defaults.
+    # RESPONSE assessment only; every other caller keeps the SDK defaults.
     ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS: int = Field(default=60, gt=0)
-    ASSESSMENT_RESPONSE_CALLBACK_MAX_ATTEMPTS: int = Field(default=2, ge=1)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
