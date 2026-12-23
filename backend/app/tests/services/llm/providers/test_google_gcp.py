@@ -853,8 +853,15 @@ class TestLocationValidation:
         with pytest.raises(ValueError, match="location"):
             vertex_endpoint(location)
 
-    def test_saved_row_with_bad_location_is_rejected(self) -> None:
+    def test_saved_row_with_bad_location_cannot_build_a_vertex_client(self) -> None:
         with pytest.raises(ValueError, match="location"):
-            resolve_gcp_credentials(
+            GoogleGCPProvider.create_client(
                 {"sa_key": {"project_id": "p"}, "location": "attacker.example#"}
             )
+
+    def test_resolver_leaves_location_to_the_vertex_paths(self) -> None:
+        # GCS reads the same row but never builds a Vertex host.
+        resolved = resolve_gcp_credentials(
+            {"sa_key": {"project_id": "p"}, "location": "US-CENTRAL1"}
+        )
+        assert resolved.location == "US-CENTRAL1"

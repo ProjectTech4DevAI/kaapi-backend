@@ -68,7 +68,7 @@ def _parse_sa_info(value: Any) -> dict | None:
     return None
 
 
-def _require_valid_location(location: str) -> str:
+def require_valid_location(location: str) -> str:
     """Reject a location that is not a bare region name; it becomes part of the Vertex hostname."""
     if not re.fullmatch(GCP_LOCATION_PATTERN, location):
         raise ValueError(
@@ -80,7 +80,7 @@ def _require_valid_location(location: str) -> str:
 
 def vertex_endpoint(location: str) -> str:
     """Base URL of the Vertex AI API in one region."""
-    return f"https://{_require_valid_location(location)}-aiplatform.googleapis.com"
+    return f"https://{require_valid_location(location)}-aiplatform.googleapis.com"
 
 
 class ResolvedGcpCredentials(NamedTuple):
@@ -107,10 +107,8 @@ def resolve_gcp_credentials(credentials: dict[str, Any]) -> ResolvedGcpCredentia
         sa_info=sa_info,
         project_id=credentials.get("project_id") or sa_info.get("project_id"),
         # Rows saved before the model default existed have no location.
-        location=_require_valid_location(
-            credentials.get("location")
-            or GoogleGcpCredentials.model_fields["location"].default
-        ),
+        location=credentials.get("location")
+        or GoogleGcpCredentials.model_fields["location"].default,
         gcs_bucket=credentials.get("gcs_bucket") or None,
     )
 
@@ -146,7 +144,8 @@ class GoogleGCPProvider(BaseProvider):
     def create_client(credentials: dict[str, Any]) -> Any:
         resolved = resolve_gcp_credentials(credentials)
         sa_info, project_id = resolved.sa_info, resolved.project_id
-        location, gcs_bucket = resolved.location, resolved.gcs_bucket
+        location = require_valid_location(resolved.location)
+        gcs_bucket = resolved.gcs_bucket
 
         if not project_id:
             logger.warning("[create_client] google-gcp project_id missing")

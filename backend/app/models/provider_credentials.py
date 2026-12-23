@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 # location becomes part of the Vertex hostname, so only a bare region name is allowed.
 GCP_LOCATION_PATTERN = r"^[a-z0-9-]+$"
@@ -78,6 +78,12 @@ class GoogleGcpCredentials(ProviderCredentialsBase):
     gcs_bucket: str | None = Field(
         default=None, description="GCS bucket for STT audio staging and batch jobs"
     )
+
+    @field_validator("location", mode="before")
+    @classmethod
+    def _blank_location_is_global(cls, value: object) -> object:
+        """A blank location means the default, as resolve_gcp_credentials reads it."""
+        return value or cls.model_fields["location"].default
 
 
 class WebhookSecretCredentials(ProviderCredentialsBase):
