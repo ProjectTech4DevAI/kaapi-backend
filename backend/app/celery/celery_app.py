@@ -180,6 +180,8 @@ DEFAULT_QUEUE = "default"
 EVALUATIONS_QUEUE = "evaluations"
 # Its own queue, so its backlog drives its own worker service's scaling and a burst cannot delay default tasks.
 DEDUP_QUEUE = "dedup"
+# Real-time RESPONSE assessments, so a client waiting on a callback never queues behind default work.
+ASSESSMENT_RESPONSE_QUEUE = "assessment_response"
 
 default_exchange = Exchange("default", type="direct")
 
@@ -205,6 +207,12 @@ celery_app.conf.update(
             DEDUP_QUEUE,
             exchange=default_exchange,
             routing_key=DEDUP_QUEUE,
+            queue_arguments={"x-max-priority": 10},
+        ),
+        Queue(
+            ASSESSMENT_RESPONSE_QUEUE,
+            exchange=default_exchange,
+            routing_key=ASSESSMENT_RESPONSE_QUEUE,
             queue_arguments={"x-max-priority": 10},
         ),
     ),

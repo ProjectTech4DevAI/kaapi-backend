@@ -160,7 +160,7 @@ services:
         "worker",
         "--loglevel=info",
         "-Q",
-        "default,dedup",
+        "default,dedup,assessment_response",
       ]
 
   celery_worker_eval:

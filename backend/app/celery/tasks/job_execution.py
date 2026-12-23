@@ -1,4 +1,4 @@
-"""Celery task definitions, split across two priority queues.
+"""Celery task definitions, split across priority queues.
 
 `default` (every task below except the `evaluations` ones), ordered by the
 per-task `priority`:
@@ -25,7 +25,11 @@ only reorders messages still waiting in a queue, so on a shared queue that work
 occupies every worker slot and delays priority-9 LLM jobs. A separate queue
 with its own worker pool makes the isolation physical.
 
-Both queues are declared with `x-max-priority=10`. Higher priority drains first;
+`dedup` (run_duplicate_detection, fail_duplicate_detection) and
+`assessment_response` (run_assessment_response, fail_assessment_response) each
+hold only their own tasks, so their workers can be sized and scaled apart.
+
+Every queue is declared with `x-max-priority=10`. Higher priority drains first;
 within the same priority, delivery is FIFO.
 """
 
@@ -41,7 +45,12 @@ from opentelemetry import propagate, trace
 from opentelemetry.context import Context
 from sqlalchemy.exc import OperationalError
 
-from app.celery.celery_app import DEDUP_QUEUE, EVALUATIONS_QUEUE, celery_app
+from app.celery.celery_app import (
+    ASSESSMENT_RESPONSE_QUEUE,
+    DEDUP_QUEUE,
+    EVALUATIONS_QUEUE,
+    celery_app,
+)
 from app.celery.utils import gevent_timeout
 from app.core.config import settings
 from app.core.telemetry import LogModuleEnum, log_context
@@ -297,7 +306,7 @@ def run_assessment_api_batch(
     return result
 
 
-@celery_app.task(bind=True, queue="default", priority=2)
+@celery_app.task(bind=True, queue=ASSESSMENT_RESPONSE_QUEUE, priority=2)
 @gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "run_assessment_response")
 def run_assessment_response(self, execution_id: int, trace_id: str, **kwargs):
     """Run a RESPONSE assessment end to end and deliver its result by callback."""
@@ -316,7 +325,7 @@ def run_assessment_response(self, execution_id: int, trace_id: str, **kwargs):
 
 @celery_app.task(
     bind=True,
-    queue="default",
+    queue=ASSESSMENT_RESPONSE_QUEUE,
     priority=2,
     # A transient DB error must not leave the run PROCESSING with no callback.
     autoretry_for=(OperationalError,),
