@@ -24,20 +24,38 @@ jobs:
       id-token: write
       contents: read
 
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
     steps:
+      - name: checkout the repo
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
           aws-region: ap-south-1
 
-      - name: Trigger deploy on EC2 via SSM
+      - name: Build and push image to ECR
+        id: push
+        uses: ./.github/actions/ecr-push
+        with:
+          repository: ${{ vars.AWS_RESOURCE_PREFIX }}-backend-repo
+          git-sha: ${{ env.DEPLOY_SHA }}
+          push-latest: "false"
+
+      - name: Pull image and deploy on EC2 via SSM
         id: ssm
         env:
           INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
           SECRET_IDs: ${{ vars.SECRET_MANAGER_IDS }}
           APP_DIR: ${{ secrets.APP_DIR }}
-          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          REGISTRY: ${{ steps.push.outputs.registry }}
+          IMAGE: ${{ steps.push.outputs.image }}
+          TAG: ${{ steps.push.outputs.tag }}
         run: |
           SECRET_IDs=$(echo "$SECRET_IDs" | tr -d '[:space:]')
           : "${APP_DIR:?APP_DIR repo/environment variable is not set}"
@@ -46,9 +64,11 @@ jobs:
             && git fetch --all \
             && git checkout $DEPLOY_SHA \
             && SECRET_ID=$SECRET_IDs sh scripts/fetch-secrets.sh \
-            && GIT_SHA=$DEPLOY_SHA docker compose -f docker-compose.staging.yml build \
+            && aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin $REGISTRY \
+            && export DOCKER_IMAGE_BACKEND=$IMAGE TAG=$TAG \
+            && docker compose -f docker-compose.staging.yml --profile migrate pull \
             && docker compose -f docker-compose.staging.yml --profile migrate run --rm migrate \
-            && docker compose -f docker-compose.staging.yml up -d --wait --remove-orphans \
+            && docker compose -f docker-compose.staging.yml up -d --no-build --wait --remove-orphans \
             && docker image prune -f"
 
           CMD_ID=$(aws ssm send-command \
