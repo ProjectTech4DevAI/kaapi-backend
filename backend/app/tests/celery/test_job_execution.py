@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.celery.celery_app import ASSESSMENT_RESPONSE_QUEUE, celery_app
 from app.celery.tasks import job_execution
 
 SENTINEL = object()
@@ -333,3 +334,14 @@ class TestFailDuplicateDetection:
 
         # A leaked context would put the worker's next task into this request's trace.
         assert not trace.get_current_span().get_span_context().is_valid
+
+
+@pytest.mark.parametrize(
+    "task",
+    [job_execution.run_assessment_response, job_execution.fail_assessment_response],
+    ids=lambda task: task.name.rsplit(".", 1)[-1],
+)
+def test_response_tasks_route_to_the_assessment_response_queue(task) -> None:
+    route = celery_app.amqp.router.route(task._get_exec_options(), task.name)
+    assert route["queue"].name == ASSESSMENT_RESPONSE_QUEUE
+    assert route["queue"].routing_key == ASSESSMENT_RESPONSE_QUEUE
