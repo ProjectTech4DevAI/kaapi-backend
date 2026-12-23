@@ -263,6 +263,8 @@ def presign_urls(
     A presign failure drops only that kind; storage being unavailable drops them all.
     """
     signed: dict[str, str] = {}
+    if not urls:
+        return signed
 
     try:
         storage = get_cloud_storage(session=session, project_id=project_id)
