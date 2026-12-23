@@ -26,6 +26,8 @@ from app.services.llm.providers.google_gcp import (
     GoogleGCPClient,
     GoogleGCPProvider,
     _parse_sa_info,
+    resolve_gcp_credentials,
+    vertex_endpoint,
 )
 
 GCP_MODULE = "app.services.llm.providers.google_gcp"
@@ -835,3 +837,31 @@ class TestExecuteErrors:
         assert resp is None
         assert err.startswith("[KAAPI] Unsupported completion type")
         assert "embedding" in err
+
+
+class TestLocationValidation:
+    def test_endpoint_uses_region(self) -> None:
+        assert (
+            vertex_endpoint("us-central1")
+            == "https://us-central1-aiplatform.googleapis.com"
+        )
+
+    @pytest.mark.parametrize(
+        "location", ["attacker.example#", "a/b", "a@b", "us-central1\n"]
+    )
+    def test_endpoint_rejects_non_region(self, location: str) -> None:
+        with pytest.raises(ValueError, match="location"):
+            vertex_endpoint(location)
+
+    def test_saved_row_with_bad_location_cannot_build_a_vertex_client(self) -> None:
+        with pytest.raises(ValueError, match="location"):
+            GoogleGCPProvider.create_client(
+                {"sa_key": {"project_id": "p"}, "location": "attacker.example#"}
+            )
+
+    def test_resolver_leaves_location_to_the_vertex_paths(self) -> None:
+        # GCS reads the same row but never builds a Vertex host.
+        resolved = resolve_gcp_credentials(
+            {"sa_key": {"project_id": "p"}, "location": "US-CENTRAL1"}
+        )
+        assert resolved.location == "US-CENTRAL1"

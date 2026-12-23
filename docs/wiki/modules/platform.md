@@ -43,7 +43,7 @@ single source of truth:
   JSON key is rejected at create/update. Rows saved before this as a string
   must be re-saved as an object.
 - `GoogleGcpCredentials.sa_key` is required; `project_id` is optional and
-  defaults to the key's own.
+  defaults to the key's own. `location` must match `GCP_LOCATION_PATTERN` (a bare region name); a blank one is stored as `global`.
 - Responses (`CredsPublic.credential`, `GET /credentials/provider/{provider}`)
   are masked, so they are typed `CredentialPayload` (`dict[str, JsonValue]`)
   rather than a provider model.

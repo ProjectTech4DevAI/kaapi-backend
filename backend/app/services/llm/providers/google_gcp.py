@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import re
 import uuid
 from typing import Any, NamedTuple
 
@@ -37,7 +38,7 @@ from app.models.llm.constants import (
     CompletionType,
 )
 from app.models.llm.response import AudioContent, AudioOutput
-from app.models.provider_credentials import GoogleGcpCredentials
+from app.models.provider_credentials import GCP_LOCATION_PATTERN, GoogleGcpCredentials
 from app.services.llm.providers.base import BaseProvider, ContentPart, MultiModalInput
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,21 @@ def _parse_sa_info(value: Any) -> dict | None:
         except json.JSONDecodeError as e:
             logger.warning(f"[_parse_sa_info] SA key is not valid JSON | error={e}")
     return None
+
+
+def require_valid_location(location: str) -> str:
+    """Reject a location that is not a bare region name; it becomes part of the Vertex hostname."""
+    if not re.fullmatch(GCP_LOCATION_PATTERN, location):
+        raise ValueError(
+            "[KAAPI] google-gcp location must be a GCP region name such as "
+            "'us-central1' (code: 400)"
+        )
+    return location
+
+
+def vertex_endpoint(location: str) -> str:
+    """Base URL of the Vertex AI API in one region."""
+    return f"https://{require_valid_location(location)}-aiplatform.googleapis.com"
 
 
 class ResolvedGcpCredentials(NamedTuple):
@@ -128,7 +144,8 @@ class GoogleGCPProvider(BaseProvider):
     def create_client(credentials: dict[str, Any]) -> Any:
         resolved = resolve_gcp_credentials(credentials)
         sa_info, project_id = resolved.sa_info, resolved.project_id
-        location, gcs_bucket = resolved.location, resolved.gcs_bucket
+        location = require_valid_location(resolved.location)
+        gcs_bucket = resolved.gcs_bucket
 
         if not project_id:
             logger.warning("[create_client] google-gcp project_id missing")
