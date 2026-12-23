@@ -1,4 +1,4 @@
-"""Sentry before_send filters: drop probe events, scrub genai content, request PII and LLM job kwargs."""
+"""Sentry before_send filters: drop probe events, scrub genai content, request PII and Celery task kwargs."""
 
 import re
 from importlib import import_module
@@ -58,13 +58,7 @@ _GENAI_INTEGRATIONS: tuple[tuple[str, str], ...] = (
 
 _REDACTED = "[REDACTED]"
 
-# CeleryIntegration ships task kwargs; these keys carry end-user text.
-_LLM_JOB_TASK_NAMES = {
-    "app.celery.tasks.job_execution.run_llm_job",
-    "app.celery.tasks.job_execution.run_llm_chain_job",
-}
-_SENSITIVE_REQUEST_DATA_KEYS = ("query",)
-_INSTRUCTIONS_KEY = "instructions"
+_CELERY_JOB_KEY = "celery-job"
 
 
 _BARE_HTTP_METHOD = re.compile(
@@ -146,52 +140,48 @@ def _scrub_request(event: Event) -> None:
         request["query_string"] = _REDACTED
 
 
-def _scrub_llm_job_kwargs(event: Event) -> None:
-    """Redact the user query and every config `instructions` in LLM task kwargs; keep other params."""
+def _is_payload(value: object) -> bool:
+    return isinstance(value, (dict, list))
+
+
+def _scrub_celery_job_kwargs(event: Event) -> None:
+    """Redact every dict/list task argument; scalar ids stay so the job can be looked up by `job_id`.
+
+    Whole-value, not per-key: the SDK flattens anything nested deeper than its databag
+    limit into a repr string before `before_send` runs, so a key walk inside `request_data`
+    never reaches `config.blob` or `query.input`.
+    """
     extra = event.get("extra")
-    celery_job = extra.get("celery-job") if isinstance(extra, dict) else None
+    celery_job = extra.get(_CELERY_JOB_KEY) if isinstance(extra, dict) else None
     if not isinstance(celery_job, dict):
         return
-    if celery_job.get("task_name") not in _LLM_JOB_TASK_NAMES:
-        return
     kwargs = celery_job.get("kwargs")
-    request_data = kwargs.get("request_data") if isinstance(kwargs, dict) else None
-    if not isinstance(request_data, dict):
-        return
-    for key in _SENSITIVE_REQUEST_DATA_KEYS:
-        if key in request_data:
-            request_data[key] = _REDACTED
-    _redact_instructions(request_data)
-
-
-def _redact_instructions(payload: object, depth: int = 0) -> None:
-    """Replace every `instructions` value in a nested config (call or chain blocks) with a placeholder."""
-    if depth > _GENAI_SCRUB_MAX_DEPTH:
-        return
-    if isinstance(payload, dict):
-        for key, value in payload.items():
-            if key == _INSTRUCTIONS_KEY and value is not None:
-                payload[key] = _REDACTED
-            else:
-                _redact_instructions(value, depth + 1)
-    elif isinstance(payload, list):
-        for item in payload:
-            _redact_instructions(item, depth + 1)
+    if isinstance(kwargs, dict):
+        for key, value in kwargs.items():
+            if _is_payload(value):
+                kwargs[key] = _REDACTED
+    args = celery_job.get("args")
+    if isinstance(args, list):
+        celery_job["args"] = [
+            _REDACTED if _is_payload(value) else value for value in args
+        ]
 
 
 def before_send_transaction_filter(event: Event, _hint: Hint) -> Event | None:
-    """Scrub genai content from transactions; probe/bot spans are dropped earlier in tracing."""
+    """Scrub task kwargs and genai content from transactions; probe/bot spans are dropped earlier in tracing."""
+    # CeleryIntegration attaches task kwargs to every event in the task's scope, transactions included.
+    _scrub_celery_job_kwargs(event)
     scrub_genai_content(event)
     return event
 
 
 def before_send_error_filter(event: Event, _hint: Hint) -> Event | None:
-    """Drop probe events; scrub request body/PII, LLM job kwargs and genai content."""
+    """Drop probe events; scrub request body/PII, task kwargs and genai content."""
     try:
         if _is_probe_event(event):
             return None
         _scrub_request(event)
-        _scrub_llm_job_kwargs(event)
+        _scrub_celery_job_kwargs(event)
         scrub_genai_content(event)
     except Exception:
         return event
