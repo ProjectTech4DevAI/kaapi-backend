@@ -155,6 +155,15 @@ def _resolve_config(
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
+    if not api.is_config_version_active(
+        session=session,
+        project_id=project_id,
+        config_id=request.config.id,
+        version=request.config.version,
+    ):
+        raise HTTPException(
+            status_code=404, detail=f"Config {request.config.id} not found"
+        )
 
     # The last stage (the assessment when present) names the run's provider and model.
     last_stage = batch_service.build_pipeline(blob)[-1]["stage"]

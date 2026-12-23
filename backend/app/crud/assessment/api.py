@@ -33,7 +33,8 @@ from app.models.assessment import (
     StageProgress,
 )
 from app.models.config.assessment_blob import AssessmentConfigBlob
-from app.models.config.config import ConfigTag
+from app.models.config.config import Config, ConfigTag
+from app.models.config.version import ConfigVersion
 
 logger = logging.getLogger(__name__)
 
@@ -474,6 +475,22 @@ def read_assessment_blob(
         ),
     )
     return AssessmentConfigBlob.model_validate(raw)
+
+
+def is_config_version_active(
+    *, session: Session, project_id: int, config_id: UUID, version: int
+) -> bool:
+    """Whether the config and its version exist and are not deleted; a cached blob cannot tell."""
+    statement = (
+        select(ConfigVersion.id)
+        .join(Config, col(Config.id) == col(ConfigVersion.config_id))
+        .where(col(Config.id) == config_id)
+        .where(col(Config.project_id) == project_id)
+        .where(col(Config.deleted_at).is_(None))
+        .where(col(ConfigVersion.version) == version)
+        .where(col(ConfigVersion.deleted_at).is_(None))
+    )
+    return session.exec(statement).first() is not None
 
 
 def get_config_blob(

@@ -687,3 +687,35 @@ class TestReadAssessmentBlob:
         with pytest.raises(HTTPException) as exc:
             self._read(db, auth.project_id, config.id)
         assert exc.value.status_code == 404
+
+
+class TestIsConfigVersionActive:
+    def _active(self, db, project_id, config_id, version=1):
+        return api.is_config_version_active(
+            session=db, project_id=project_id, config_id=config_id, version=version
+        )
+
+    def test_saved_version_is_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        assert self._active(db, auth.project_id, config.id)
+
+    def test_missing_version_or_other_project_is_not_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        assert not self._active(db, auth.project_id, config.id, version=2)
+        assert not self._active(db, create_test_project(db).id, config.id)
+
+    def test_deleted_version_is_not_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        ConfigVersionCrud(
+            session=db, config_id=config.id, project_id=auth.project_id
+        ).delete_or_raise(1)
+        assert not self._active(db, auth.project_id, config.id)
+
+    def test_deleted_config_is_not_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        ConfigCrud(session=db, project_id=auth.project_id).delete_or_raise(config.id)
+        assert not self._active(db, auth.project_id, config.id)
