@@ -161,6 +161,8 @@ def build_google_jsonl(
     prompt_template: str | None,
     google_params: dict,
     row_indices: list[int] | None = None,
+    *,
+    vertex: bool = False,
 ) -> list[dict[str, Any]]:
     """Build Google (Gemini) batch JSONL data from submission rows.
 
@@ -190,7 +192,7 @@ def build_google_jsonl(
                 has_video = True
             parts.extend(
                 build_gemini_attachment_parts(
-                    cell_value, att, video_part_config=video_part_config
+                    cell_value, att, video_part_config=video_part_config, vertex=vertex
                 )
             )
 

@@ -704,6 +704,15 @@ class TestAttachmentResolutionBranches:
         )[0]
         assert part["fileData"] == {"fileUri": "https://youtu.be/gKJiCGNaAwg"}
 
+    def test_gemini_video_part_youtube_on_vertex_sets_mime_type(self) -> None:
+        part = build_gemini_attachment_parts(
+            "https://youtu.be/gKJiCGNaAwg", self._VIDEO, vertex=True
+        )[0]
+        assert part["fileData"] == {
+            "fileUri": "https://youtu.be/gKJiCGNaAwg",
+            "mimeType": "video/mp4",
+        }
+
     def test_gemini_video_part_direct_url_resolves_mime_and_config(self) -> None:
         part = build_gemini_attachment_parts(
             "https://x.com/a.mp4",

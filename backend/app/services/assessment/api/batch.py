@@ -18,6 +18,7 @@ import json
 import logging
 import re
 from enum import StrEnum
+from functools import partial
 from typing import Any, cast
 from uuid import UUID
 
@@ -364,7 +365,9 @@ def build_stage_requests(
         LLMProvider.GOOGLE_GCP,
     ):
         mapped, _ = map_kaapi_to_google_params(params)
-        builder = build_google_jsonl
+        builder = partial(
+            build_google_jsonl, vertex=provider_name == LLMProvider.GOOGLE_GCP
+        )
     elif provider_name == LLMProvider.ANTHROPIC:
         mapped, _ = map_kaapi_to_anthropic_params(params)
         builder = build_anthropic_jsonl
