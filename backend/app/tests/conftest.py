@@ -13,7 +13,7 @@ from sqlalchemy import event
 from typing import Any, Generator
 
 # Now import after setting environment
-from app.core import rate_limit
+from app.core import cache, rate_limit
 from app.core.config import settings
 from app.core.db import engine
 from app.api.deps import get_db
@@ -87,6 +87,31 @@ def isolated_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         rate_limit, "_limiter", MovingWindowRateLimiter(MemoryStorage())
     )
+
+
+class _MemoryRedis:
+    """Dict-backed stand-in for the cache's Redis client."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.store[key] = value
+
+    def delete(self, *keys: str) -> None:
+        for key in keys:
+            self.store.pop(key, None)
+
+
+@pytest.fixture(autouse=True)
+def isolated_cache(monkeypatch: pytest.MonkeyPatch) -> _MemoryRedis:
+    """Fresh in-memory cache per test, so no test sees another's entries or touches real Redis."""
+    memory = _MemoryRedis()
+    monkeypatch.setattr(cache, "_redis", memory)
+    return memory
 
 
 @pytest.fixture

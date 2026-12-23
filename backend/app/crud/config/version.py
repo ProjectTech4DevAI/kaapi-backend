@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import defer
 from sqlmodel import Session, and_, select
 
+from app.core import cache
 from app.core.util import now
 from app.crud.model_config import is_reasoning_model, validate_config_blob_for_tag
 from app.models import (
@@ -18,7 +19,7 @@ from app.models import (
 from app.models.config.config import ConfigTag
 from app.models.llm.constants import CompletionType
 
-from .config import ConfigCrud
+from .config import ConfigCrud, config_blob_cache_key
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +259,15 @@ class ConfigVersionCrud:
         self.session.add(version)
         self.session.commit()
         self.session.refresh(version)
+
+        cache.delete(
+            config_blob_cache_key(
+                project_id=self.project_id,
+                config_id=self.config_id,
+                version=version_number,
+                tag=self.tag,
+            )
+        )
 
     def exists_or_raise(self, version_number: int) -> ConfigVersion:
         """

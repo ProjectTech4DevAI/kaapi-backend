@@ -39,6 +39,7 @@ from gevent import Timeout
 from opentelemetry import context as otel_context
 from opentelemetry import propagate, trace
 from opentelemetry.context import Context
+from sqlalchemy.exc import OperationalError
 
 from app.celery.celery_app import DEDUP_QUEUE, EVALUATIONS_QUEUE, celery_app
 from app.celery.utils import gevent_timeout
@@ -303,7 +304,52 @@ def run_assessment_response(self, execution_id: int, trace_id: str, **kwargs):
     from app.services.assessment.api.response import run_response_assessment
 
     _set_trace(trace_id)
-    return run_response_assessment(execution_id=execution_id)
+    recheck_in = run_response_assessment(execution_id=execution_id)
+    if recheck_in is not None:
+        _schedule_response_recheck(
+            self.request.id,
+            execution_id=execution_id,
+            trace_id=trace_id,
+            countdown=recheck_in,
+        )
+
+
+@celery_app.task(
+    bind=True,
+    queue="default",
+    priority=2,
+    # A transient DB error must not leave the run PROCESSING with no callback.
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+)
+@gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "fail_assessment_response")
+def fail_assessment_response(
+    self, failed_task_id: str, *, execution_id: int, trace_id: str
+) -> None:
+    """link_error handler of run_assessment_response: fail the run its task abandoned."""
+    from app.services.assessment.api.response import fail_interrupted
+
+    _set_trace(trace_id)
+    recheck_in = fail_interrupted(execution_id=execution_id)
+    if recheck_in is not None:
+        # A fresh task, so the recheck does not spend the OperationalError retry budget.
+        _schedule_response_recheck(
+            failed_task_id,
+            execution_id=execution_id,
+            trace_id=trace_id,
+            countdown=recheck_in,
+        )
+
+
+def _schedule_response_recheck(
+    failed_task_id: str, *, execution_id: int, trace_id: str, countdown: int
+) -> None:
+    """Run fail_assessment_response once the run would count as abandoned."""
+    fail_assessment_response.apply_async(
+        args=[failed_task_id],
+        kwargs={"execution_id": execution_id, "trace_id": trace_id},
+        countdown=countdown,
+    )
 
 
 @celery_app.task(
