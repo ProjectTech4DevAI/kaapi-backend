@@ -50,6 +50,7 @@ from app.services.assessment.api.batch import (
     _submit_stage,
     build_pipeline,
     build_rows,
+    build_stage_requests,
     is_supported_provider,
     next_stage,
     parse_batch_results,
@@ -1195,6 +1196,38 @@ class TestBuildBatchProvider:
                 organization_id=1,
                 project_id=1,
             )
+
+
+class TestBuildStageRequests:
+    @pytest.mark.parametrize(
+        ("provider_name", "expected_file_data"),
+        [
+            (
+                "google-gcp",
+                {"fileUri": "https://youtu.be/abc", "mimeType": "video/mp4"},
+            ),
+            ("google", {"fileUri": "https://youtu.be/abc"}),
+        ],
+    )
+    def test_youtube_mime_type_follows_provider(
+        self, db, provider_name: str, expected_file_data: dict[str, str]
+    ) -> None:
+        auth = get_user_test_auth_context(db)
+        requests, _ = build_stage_requests(
+            session=db,
+            provider_name=provider_name,
+            rows=[{"q": "why", "video": "https://youtu.be/abc"}],
+            text_columns=["q"],
+            attachments=[
+                AssessmentAttachment(column="video", type="video", format="url")
+            ],
+            prompt="{q}",
+            params={"model": "gemini-3.8-flash"},
+            organization_id=auth.organization_id,
+            project_id=auth.project_id,
+        )
+        parts = requests[0]["request"]["contents"][0]["parts"]
+        assert parts[1]["fileData"] == expected_file_data
 
 
 class TestSubmitProviderBatch:
