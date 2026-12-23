@@ -202,6 +202,15 @@ class TestSubmitRoute:
                 "knowledge_base_ids",
             ),
             (
+                _blob_dict(
+                    schema=STRICT_SCHEMA,
+                    knowledge_base_ids=[
+                        "projects/p/locations/evil.example#/ragCorpora/1"
+                    ],
+                ),
+                "knowledge_base_ids",
+            ),
+            (
                 _blob_dict(schema=STRICT_SCHEMA, max_num_results=None),
                 "max_num_results",
             ),
@@ -223,6 +232,7 @@ class TestSubmitRoute:
         ],
         ids=[
             "empty-corpus-list",
+            "corpus-path-with-bad-location",
             "no-candidate-count",
             "wrong-provider",
             "no-citation",
@@ -782,6 +792,15 @@ class TestSearch:
             "asia-south1-aiplatform.googleapis.com"
             in detector.http.post.call_args.args[0]
         )
+
+    def test_non_region_corpus_location_is_not_called(self, detector) -> None:
+        found, error = detector.search(
+            ["projects/p/locations/evil.example#/ragCorpora/1"], "q", 5, uuid4()
+        )
+
+        assert found == []
+        assert "location" in error
+        detector.http.post.assert_not_called()
 
     def test_unreachable_vertex_is_a_kaapi_error(self, detector) -> None:
         detector.http.post.side_effect = requests.ConnectionError("down")

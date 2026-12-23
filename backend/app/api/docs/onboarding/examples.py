@@ -18,6 +18,7 @@ ONBOARDING_CREATE_EXAMPLES: Examples = {
                 {"openai": {"api_key": "sk-proj-xxxxxxxx"}},
                 {
                     "google-gcp": {
+                        "location": "us-central1",
                         "gcs_bucket": "acme-kaapi-bucket",
                         "sa_key": {
                             "type": "service_account",
