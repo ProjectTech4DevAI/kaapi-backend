@@ -15,10 +15,11 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     environment: Staging
-    # workflow_dispatch runs unconditionally; workflow_run only on a green CI.
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
-          github.event.workflow_run.conclusion == 'success' }}
+          (github.event.workflow_run.conclusion == 'success' &&
+           github.event.workflow_run.event == 'push' &&
+           github.event.workflow_run.head_repository.full_name == github.repository) }}
 
     permissions:
       id-token: write
@@ -68,7 +69,7 @@ jobs:
             && docker compose -f docker-compose.staging.yml --profile migrate pull \
             && docker compose -f docker-compose.staging.yml --profile migrate run --rm migrate \
             && docker compose -f docker-compose.staging.yml up -d --no-build --wait --remove-orphans \
-            && docker image prune -f"
+            && docker image prune -af"
 
           CMD_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
