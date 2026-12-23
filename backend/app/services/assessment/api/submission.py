@@ -6,11 +6,10 @@ off to Celery; RESPONSE persists the parent assessment and hands the row off.
 """
 
 import logging
-from typing import Any
+from collections.abc import Callable
 from uuid import UUID, uuid4
 
 from asgi_correlation_id import correlation_id
-from celery import Task
 from celery.result import AsyncResult
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -18,7 +17,6 @@ from sqlmodel import Session
 
 from app.crud.assessment import api
 from app.crud.assessment.submission import get_submission_by_id
-from app.crud.config import ConfigCrud, ConfigVersionCrud
 from app.models.assessment import (
     Assessment,
     AssessmentCreate,
@@ -34,7 +32,6 @@ from app.models.config.assessment_blob import (
     ATTACHMENT_COLUMN_TYPES,
     AssessmentConfigBlob,
 )
-from app.models.config.config import ConfigTag
 from app.services.assessment.api import batch as batch_service
 from app.services.assessment.api.submission_store import (
     open_uploaded_rows,
@@ -149,31 +146,24 @@ def _resolve_config(
     *, session: Session, request: AssessmentCreate, project_id: int
 ) -> tuple[AssessmentConfigBlob, str, str]:
     """Resolve + validate the ASSESSMENT config. Returns (blob, batch_provider, model)."""
-    config_ref = request.config
-    config_crud = ConfigCrud(session=session, project_id=project_id)
-    parent = config_crud.read_one(config_ref.id)
-    if parent is None:
-        raise HTTPException(status_code=404, detail=f"Config {config_ref.id} not found")
-    if parent.tag != ConfigTag.ASSESSMENT:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Config {config_ref.id} has tag '{parent.tag}' and cannot be "
-                f"used for assessment. Only configs tagged 'ASSESSMENT' are allowed."
-            ),
-        )
-
-    version_crud = ConfigVersionCrud(
-        session=session,
-        config_id=config_ref.id,
-        project_id=project_id,
-        tag=ConfigTag.ASSESSMENT,
-    )
-    version = version_crud.exists_or_raise(version_number=config_ref.version)
     try:
-        blob = AssessmentConfigBlob.model_validate(version.config_blob)
+        blob = api.read_assessment_blob(
+            session=session,
+            project_id=project_id,
+            config_id=request.config.id,
+            version=request.config.version,
+        )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
+    if not api.is_config_version_active(
+        session=session,
+        project_id=project_id,
+        config_id=request.config.id,
+        version=request.config.version,
+    ):
+        raise HTTPException(
+            status_code=404, detail=f"Config {request.config.id} not found"
+        )
 
     # The last stage (the assessment when present) names the run's provider and model.
     last_stage = batch_service.build_pipeline(blob)[-1]["stage"]
@@ -193,16 +183,17 @@ def _resolve_config(
 def _enqueue(
     *,
     session: Session,
-    task: Task,
+    dispatch: Callable[[], AsyncResult],
     assessment: Assessment,
     execution: AssessmentRun | None = None,
-    **task_kwargs: Any,
 ) -> AsyncResult:
-    """Dispatch ``task``; a broker failure marks the rows FAILED and returns a 503."""
+    """Run ``dispatch``; a broker failure marks the rows FAILED and returns a 503."""
     try:
-        return task.delay(**task_kwargs)
+        return dispatch()
     except Exception as exc:
-        logger.exception("[_enqueue] Failed to enqueue | task=%s", task.name)
+        logger.exception(
+            "[_enqueue] Failed to enqueue | assessment_id=%s", assessment.id
+        )
         if execution is not None:
             api.update_status(
                 session=session, obj=execution, status=AssessmentStatus.FAILED
@@ -252,7 +243,10 @@ def _start_response(
     organization_id: int,
     project_id: int,
 ) -> AssessmentSubmitResponse:
-    from app.celery.tasks.job_execution import run_assessment_response
+    from app.celery.tasks.job_execution import (
+        fail_assessment_response,
+        run_assessment_response,
+    )
 
     assessment = api.create_assessment(
         session=session,
@@ -279,13 +273,15 @@ def _start_response(
     api.update_status(
         session=session, obj=assessment, status=AssessmentStatus.PROCESSING
     )
+    task_kwargs = {"execution_id": execution.id, "trace_id": correlation_id.get() or ""}
     _enqueue(
         session=session,
-        task=run_assessment_response,
+        dispatch=lambda: run_assessment_response.apply_async(
+            kwargs=task_kwargs,
+            link_error=fail_assessment_response.s(**task_kwargs),
+        ),
         assessment=assessment,
         execution=execution,
-        execution_id=execution.id,
-        trace_id=correlation_id.get() or "",
     )
     return AssessmentSubmitResponse(
         assessment_id=assessment.id,
@@ -412,13 +408,14 @@ def submit(
 
     dispatched = _enqueue(
         session=session,
-        task=run_assessment_api_batch,
+        dispatch=lambda: run_assessment_api_batch.delay(
+            execution_id=execution.id,
+            organization_id=organization_id,
+            project_id=project_id,
+            trace_id=correlation_id.get() or "",
+        ),
         assessment=assessment,
         execution=execution,
-        execution_id=execution.id,
-        organization_id=organization_id,
-        project_id=project_id,
-        trace_id=correlation_id.get() or "",
     )
     logger.info(
         "[submit] Dispatched BATCH assessment | assessment_id=%s | execution_id=%s | "
