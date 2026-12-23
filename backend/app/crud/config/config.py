@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlmodel import Session, and_, select
 
+from app.core import cache
 from app.core.util import now
 from app.crud.model_config import validate_blob_completion_models
 from app.models import (
@@ -15,6 +16,13 @@ from app.models import (
 from app.models.config.config import ConfigTag
 
 logger = logging.getLogger(__name__)
+
+
+def config_blob_cache_key(
+    *, project_id: int, config_id: UUID, version: int, tag: ConfigTag
+) -> str:
+    """Cache key of one saved config version's blob, scoped to its project and tag."""
+    return f"config_blob:{project_id}:{config_id}:{version}:{tag}"
 
 
 class ConfigCrud:
@@ -145,6 +153,21 @@ class ConfigCrud:
         self.session.add(config)
         self.session.commit()
         self.session.refresh(config)
+
+        versions = self.session.exec(
+            select(ConfigVersion.version).where(ConfigVersion.config_id == config_id)
+        ).all()
+        cache.delete(
+            *(
+                config_blob_cache_key(
+                    project_id=self.project_id,
+                    config_id=config_id,
+                    version=version,
+                    tag=config.tag,
+                )
+                for version in versions
+            )
+        )
 
     def exists_or_raise(self, config_id: UUID) -> Config:
         config = self.read_one(config_id)

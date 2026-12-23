@@ -10,8 +10,10 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from app.core.config import settings
+from app.core.util import now
 from app.crud.assessment import api
 from app.crud.assessment.submission import create_submission
+from app.crud.config.version import ConfigVersionCrud
 from app.models.assessment import (
     Assessment,
     AssessmentCreate,
@@ -356,6 +358,31 @@ class TestSubmit:
                 "callback_url": "https://hook.example/cb",
             }
         )
+        with pytest.raises(HTTPException) as exc:
+            submission.submit(
+                session=db,
+                request=request,
+                organization_id=auth.organization_id,
+                project_id=auth.project_id,
+            )
+        assert exc.value.status_code == 404
+
+    def test_deleted_version_left_in_cache_is_404(self, db, isolated_cache) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _assessment_config(db, auth.project_id)
+        request = _request(config, [{"a": "one"}])
+        api.read_assessment_blob(
+            session=db, project_id=auth.project_id, config_id=config.id, version=1
+        )
+        # Soft-delete without eviction, as when the Redis delete fails.
+        version = ConfigVersionCrud(
+            session=db, config_id=config.id, project_id=auth.project_id
+        ).exists_or_raise(1)
+        version.deleted_at = now()
+        db.add(version)
+        db.commit()
+        assert isolated_cache.store
+
         with pytest.raises(HTTPException) as exc:
             submission.submit(
                 session=db,

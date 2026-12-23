@@ -2,9 +2,11 @@
 API-client models (derive_method, assessment_blob validators). Real test session."""
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.crud.assessment import api
+from app.crud.config import ConfigCrud, ConfigVersionCrud
 from app.models.assessment import (
     Assessment,
     AssessmentMethod,
@@ -23,7 +25,11 @@ from app.models.config.assessment_blob import (
 from app.models.config.config import ConfigTag
 from app.models.job import Job, JobType
 from app.tests.utils.auth import get_user_test_auth_context
-from app.tests.utils.test_data import create_test_config, OPENAI_DEFAULT_MODEL
+from app.tests.utils.test_data import (
+    OPENAI_DEFAULT_MODEL,
+    create_test_config,
+    create_test_project,
+)
 from app.tests.utils.utils import random_lower_string
 
 
@@ -615,3 +621,101 @@ class TestClaimAndFinishExecution:
             AssessmentStatus.FAILED
         )
         assert execution.execution == {"stage": "assessment"}
+
+
+class TestReadAssessmentBlob:
+    def _read(self, db, project_id, config_id, version=1):
+        return api.read_assessment_blob(
+            session=db, project_id=project_id, config_id=config_id, version=version
+        )
+
+    def test_second_read_comes_from_the_cache(self, db, isolated_cache) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+
+        first = self._read(db, auth.project_id, config.id)
+        assert len(isolated_cache.store) == 1
+        version = ConfigVersionCrud(
+            session=db, config_id=config.id, project_id=auth.project_id
+        ).exists_or_raise(1)
+        version.config_blob = {}
+        db.add(version)
+        db.commit()
+
+        assert self._read(db, auth.project_id, config.id) == first
+
+    def test_another_projects_config_is_not_found(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        self._read(db, auth.project_id, config.id)
+
+        other = create_test_project(db)
+        with pytest.raises(HTTPException) as exc:
+            self._read(db, other.id, config.id)
+        assert exc.value.status_code == 404
+
+    def test_non_assessment_config_is_422(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = create_test_config(db, project_id=auth.project_id)
+
+        with pytest.raises(HTTPException) as exc:
+            self._read(db, auth.project_id, config.id)
+        assert exc.value.status_code == 422
+
+    def test_deleting_the_version_evicts_it(self, db, isolated_cache) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        self._read(db, auth.project_id, config.id)
+
+        ConfigVersionCrud(
+            session=db, config_id=config.id, project_id=auth.project_id
+        ).delete_or_raise(1)
+
+        assert isolated_cache.store == {}
+        with pytest.raises(HTTPException) as exc:
+            self._read(db, auth.project_id, config.id)
+        assert exc.value.status_code == 404
+
+    def test_deleting_the_config_evicts_its_versions(self, db, isolated_cache) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        self._read(db, auth.project_id, config.id)
+
+        ConfigCrud(session=db, project_id=auth.project_id).delete_or_raise(config.id)
+
+        assert isolated_cache.store == {}
+        with pytest.raises(HTTPException) as exc:
+            self._read(db, auth.project_id, config.id)
+        assert exc.value.status_code == 404
+
+
+class TestIsConfigVersionActive:
+    def _active(self, db, project_id, config_id, version=1):
+        return api.is_config_version_active(
+            session=db, project_id=project_id, config_id=config_id, version=version
+        )
+
+    def test_saved_version_is_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        assert self._active(db, auth.project_id, config.id)
+
+    def test_missing_version_or_other_project_is_not_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        assert not self._active(db, auth.project_id, config.id, version=2)
+        assert not self._active(db, create_test_project(db).id, config.id)
+
+    def test_deleted_version_is_not_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        ConfigVersionCrud(
+            session=db, config_id=config.id, project_id=auth.project_id
+        ).delete_or_raise(1)
+        assert not self._active(db, auth.project_id, config.id)
+
+    def test_deleted_config_is_not_active(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        config = _config(db, auth.project_id)
+        ConfigCrud(session=db, project_id=auth.project_id).delete_or_raise(config.id)
+        assert not self._active(db, auth.project_id, config.id)
