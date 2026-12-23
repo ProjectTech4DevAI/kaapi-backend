@@ -45,7 +45,6 @@ jobs:
         with:
           repository: ${{ vars.AWS_RESOURCE_PREFIX }}-backend-repo
           git-sha: ${{ env.DEPLOY_SHA }}
-          push-latest: "false"
 
       - name: Pull image and deploy on EC2 via SSM
         id: ssm
