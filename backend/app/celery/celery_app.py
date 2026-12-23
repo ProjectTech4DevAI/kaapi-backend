@@ -180,7 +180,7 @@ DEFAULT_QUEUE = "default"
 EVALUATIONS_QUEUE = "evaluations"
 # Its own queue, so its backlog drives its own worker service's scaling and a burst cannot delay default tasks.
 DEDUP_QUEUE = "dedup"
-# Real-time RESPONSE assessments, so a client waiting on a callback never queues behind default work.
+# Real-time RESPONSE assessments; a worker dedicated to it keeps them from waiting behind default work.
 ASSESSMENT_RESPONSE_QUEUE = "assessment_response"
 
 default_exchange = Exchange("default", type="direct")
