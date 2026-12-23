@@ -292,6 +292,7 @@ def _finalize(
     *,
     execution_id: int,
     assessment_id: UUID,
+    from_status: AssessmentStatus,
     state: BatchRunState,
     status: AssessmentStatus,
     message: str | None,
@@ -312,6 +313,7 @@ def _finalize(
             session=session,
             execution_id=execution_id,
             assessment_id=assessment_id,
+            from_status=from_status,
             status=status,
             state=state,
             error_message=message,
@@ -369,6 +371,7 @@ def run_response_assessment(*, execution_id: int) -> int | None:
     _finalize(
         execution_id=execution_id,
         assessment_id=assessment.id,
+        from_status=AssessmentStatus.PROCESSING,
         state=state,
         status=status,
         message=message,
@@ -386,7 +389,10 @@ def fail_interrupted(*, execution_id: int) -> int | None:
     """
     with Session(engine) as session:
         execution = session.get(AssessmentRun, execution_id)
-        if execution is None:
+        if execution is None or execution.status not in (
+            AssessmentStatus.PENDING,
+            AssessmentStatus.PROCESSING,
+        ):
             return None
         if execution.status == AssessmentStatus.PROCESSING:
             idle = (now() - execution.updated_at).total_seconds()
@@ -398,10 +404,13 @@ def fail_interrupted(*, execution_id: int) -> int | None:
                 return math.ceil(settings.CELERY_TASK_TIME_LIMIT - idle)
         state = cast(BatchRunState, dict(execution.execution or {}))
         assessment_id = execution.assessment_id
+        # Fail only the status seen here, so a delivery that claims the run meanwhile is not overridden.
+        observed = execution.status
 
     if _finalize(
         execution_id=execution_id,
         assessment_id=assessment_id,
+        from_status=observed,
         state=state,
         status=AssessmentStatus.FAILED,
         message=INTERRUPTED_MESSAGE,

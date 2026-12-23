@@ -658,6 +658,24 @@ class TestFailInterrupted:
         (call,) = delivered
         assert call["failure_message"] == response.INTERRUPTED_MESSAGE
 
+    def test_run_claimed_after_the_read_is_not_failed(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        parent, execution = _seed_response(db, auth, _blob())
+        finish = api.finish_execution
+
+        def claim_first(**kwargs):
+            api.claim_execution(session=db, execution_id=execution.id)
+            return finish(**kwargs)
+
+        with _patched(db) as delivered, patch.object(
+            api, "finish_execution", side_effect=claim_first
+        ):
+            response.fail_interrupted(execution_id=execution.id)
+
+        db.refresh(execution)
+        assert execution.status == AssessmentStatus.PROCESSING
+        assert delivered == []
+
     def test_missing_run_is_a_no_op(self, db) -> None:
         with _patched(db) as delivered:
             assert response.fail_interrupted(execution_id=10**9) is None

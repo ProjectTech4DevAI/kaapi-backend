@@ -263,15 +263,16 @@ def finish_execution(
     session: Session,
     execution_id: int,
     assessment_id: UUID,
+    from_status: AssessmentStatus,
     status: AssessmentStatus,
     state: BatchRunState,
     error_message: str | None,
 ) -> bool:
-    """Record an unfinished run's outcome and its parent's status in one commit; False when another delivery already finished it."""
+    """Record the outcome of a run still in ``from_status`` and its parent's status in one commit; False when the run has moved on."""
     finished = _move_execution(
         session=session,
         execution_id=execution_id,
-        from_statuses=(AssessmentStatus.PENDING, AssessmentStatus.PROCESSING),
+        from_statuses=(from_status,),
         values={"status": status, "execution": state, "error_message": error_message},
     )
     if finished:

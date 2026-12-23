@@ -592,6 +592,26 @@ class TestClaimAndFinishExecution:
         db.refresh(execution)
         assert execution.status == AssessmentStatus.PROCESSING
 
+    def test_finish_skips_a_run_that_moved_on(self, db) -> None:
+        auth = get_user_test_auth_context(db)
+        execution = _execution(db, auth, _config(db, auth.project_id))
+        api.claim_execution(session=db, execution_id=execution.id)
+
+        assert (
+            api.finish_execution(
+                session=db,
+                execution_id=execution.id,
+                assessment_id=execution.assessment_id,
+                from_status=AssessmentStatus.PENDING,
+                status=AssessmentStatus.FAILED,
+                state={"stage": "assessment"},
+                error_message="boom",
+            )
+            is False
+        )
+        db.refresh(execution)
+        assert execution.status == AssessmentStatus.PROCESSING
+
     def test_claim_of_a_missing_run_is_false(self, db) -> None:
         assert api.claim_execution(session=db, execution_id=10**9) is False
 
@@ -607,6 +627,7 @@ class TestClaimAndFinishExecution:
             "session": db,
             "execution_id": execution.id,
             "assessment_id": execution.assessment_id,
+            "from_status": start,
             "status": AssessmentStatus.FAILED,
             "state": {"stage": "assessment"},
             "error_message": "boom",
