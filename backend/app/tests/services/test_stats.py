@@ -393,3 +393,36 @@ def test_post_to_discord_swallows_non_success_status():
     ), patch("app.services.stats.requests.post", return_value=response):
         post_to_discord([{"name": "X", "value": "y"}])  # must not raise
     response.raise_for_status.assert_called_once()
+
+
+def test_format_sections_truncates_long_needs_a_look_field():
+    stats = {
+        "LLM Calls": [
+            {
+                "organization": "Acme",
+                "project": f"Dropped-project-{i}",
+                "calls_24h": 0,
+                "calls_7d": 700,
+            }
+            for i in range(60)
+        ],
+    }
+    fields = format_sections(stats)
+    needs_a_look = next(f for f in fields if f["name"] == "Needs a look")
+    assert len(needs_a_look["value"]) <= stats_mod.DISCORD_EMBED_FIELD_VALUE_LIMIT
+
+
+def test_post_to_discord_retries_once_after_rate_limit():
+    limited = MagicMock(status_code=429, headers={"Retry-After": "0.5"})
+    ok = MagicMock(status_code=204)
+    with patch.object(
+        stats_mod.settings, "DISCORD_STATS_WEBHOOK_URL", "https://x/hook"
+    ), patch(
+        "app.services.stats.requests.post", side_effect=[limited, ok]
+    ) as mock_post, patch(
+        "app.services.stats.time.sleep"
+    ) as mock_sleep:
+        post_to_discord([{"name": "X", "value": "y"}])
+    assert mock_post.call_count == 2
+    mock_sleep.assert_called_once_with(0.5)
+    ok.raise_for_status.assert_called_once()

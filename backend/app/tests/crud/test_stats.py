@@ -198,6 +198,23 @@ class TestFailingEndpoints:
         assert "supersecret" not in row["endpoint"]
         assert path_token not in row["endpoint"]
 
+    def test_endpoint_strips_password_containing_at_sign(self, db: Session) -> None:
+        _isolate_webhook_log(db)
+        url = f"https://user:p@ss@hooks.example.com/{random_lower_string()}"
+        for _ in range(6):
+            create_webhook_log(
+                db,
+                status=WebhookDeliveryStatusEnum.FAILED,
+                url=url,
+                attempt_count=4,
+                status_code=500,
+            )
+
+        [row] = _rows(db, WEBHOOK_FAILING_ENDPOINTS)
+
+        assert row["endpoint"].startswith("hooks.example.com/")
+        assert "ss@" not in row["endpoint"]
+
     def test_endpoints_differing_only_by_credentials_group_together(
         self, db: Session
     ) -> None:

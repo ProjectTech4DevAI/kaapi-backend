@@ -125,13 +125,14 @@ WEBHOOK_FAILURES = """
 # checks scheme/hostname/IP only, so a URL with either would otherwise pass straight
 # through split_part. url_no_secrets strips scheme, userinfo, query, and fragment,
 # leaving only host+path to hash — two URLs differing only in credentials still group
-# as the same endpoint, since the hash never sees the credentials at all.
+# as the same endpoint, since the hash never sees the credentials at all. Userinfo ends
+# at the LAST '@' before the path (as urlparse/urllib3 read it), so a password may hold '@'.
 _WEBHOOK_LOG_WITH_SAFE_ENDPOINT = r"""
     SELECT
         *,
         regexp_replace(
             split_part(split_part(url, '?', 1), '#', 1),
-            '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/]*@)?', ''
+            '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/]*@)?', ''
         ) AS url_no_secrets
     FROM webhook_log
     WHERE inserted_at >= now() - INTERVAL '24 hours'

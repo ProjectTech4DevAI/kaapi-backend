@@ -1,5 +1,7 @@
 import logging
+import time
 from datetime import date, datetime
+from http import HTTPStatus
 from typing import TypedDict
 from zoneinfo import ZoneInfo
 
@@ -14,6 +16,9 @@ DISCORD_EMBED_FIELD_VALUE_LIMIT = (
     1000  # Discord caps a single field value at 1024 chars.
 )
 DISCORD_EMBED_BORDER_COLOR = 0x3B82F6  # Blue left-border accent on the Discord embed.
+# Discord allows ~5 webhook posts per 2s and the digest posts one message per section,
+# so a 429 is expected; cap the wait so a bad Retry-After cannot stall the cron.
+DISCORD_MAX_RETRY_AFTER_SECONDS = 10.0
 COLUMN_LABELS = {"24h": "Last 24hrs", "7d": "Last 7 days"}
 # Stats report date must match the cron's Asia/Kolkata schedule, not server-local time.
 STATS_TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -211,7 +216,12 @@ def format_sections(stats: dict[str, list[StatRow]]) -> list[EmbedField]:
                 _webhook_summary_flags(row) if title == WEBHOOK_SUMMARY_TITLE else []
             )
             if flags:
-                fields.append({"name": "Needs a look", "value": "\n".join(flags)})
+                fields.append(
+                    {
+                        "name": "Needs a look",
+                        "value": _truncate_field_value("\n".join(flags)),
+                    }
+                )
             continue
 
         columns = list(rows[0].keys())
@@ -372,7 +382,12 @@ def format_sections(stats: dict[str, list[StatRow]]) -> list[EmbedField]:
         if title == "LLM Calls":
             flags = _llm_calls_flags(rows)
             if flags:
-                fields.append({"name": "Needs a look", "value": "\n".join(flags)})
+                fields.append(
+                    {
+                        "name": "Needs a look",
+                        "value": _truncate_field_value("\n".join(flags)),
+                    }
+                )
 
     if inactive_titles:
         bullets = "\n".join(f"• {t}" for t in inactive_titles)
@@ -432,7 +447,12 @@ def _post(url: str, embed: DiscordEmbed, *, mention_role_id: str | None = None) 
         payload["allowed_mentions"] = {"roles": [mention_role_id]}
     try:
         response = requests.post(url, json=payload, timeout=5)
+        if response.status_code == HTTPStatus.TOO_MANY_REQUESTS:
+            retry_after = float(response.headers.get("Retry-After", 1))
+            time.sleep(min(retry_after, DISCORD_MAX_RETRY_AFTER_SECONDS))
+            response = requests.post(url, json=payload, timeout=5)
         response.raise_for_status()
-    except requests.RequestException as e:
-        # Log only the exception type — the message can contain the webhook URL.
+    except (requests.RequestException, ValueError) as e:
+        # ValueError covers a non-numeric Retry-After. Log only the exception
+        # type — the message can contain the webhook URL.
         logger.warning(f"[_post] Webhook post failed: {type(e).__name__}")
