@@ -40,9 +40,9 @@ Built by hand in the Sentry UI (not in code) off the `webhook.delivery.*` metric
 | Widget | Query |
 |---|---|
 | Sent per day | `sum(webhook.delivery.count)` where `webhook.status != REJECTED` |
-| First-attempt vs eventual success % | two series: `count` with `status:DELIVERED first_attempt:true` / sent, and `count` with `status:DELIVERED` / sent |
-| P95 delivery latency | `p95(webhook.delivery.duration)` where `status:DELIVERED first_attempt:true` |
+| First-attempt vs eventual success % | two series: `count` with `webhook.status:DELIVERED webhook.first_attempt:true` / sent, and `count` with `webhook.status:DELIVERED` / sent |
+| P95 delivery latency | `p95(webhook.delivery.duration)` where `webhook.status:DELIVERED webhook.first_attempt:true` |
 | Slow deliveries (>3s) | count of `webhook.delivery.duration > 3000` with the same filter |
-| Failures by endpoint | `sum(webhook.delivery.count)` where `status:FAILED`, grouped by `server.address` |
-| Retry rate by endpoint | `sum(webhook.delivery.retries) / sum(webhook.delivery.count)`, grouped by `server.address` |
-| Failures by status code | `status:FAILED`, grouped by `callback.response.status_code` |
+| Failures by endpoint | `sum(webhook.delivery.count)` where `webhook.status:FAILED`, grouped by `server.address` |
+| Retry rate by endpoint | `sum(webhook.delivery.retries) / sum(webhook.delivery.count)` with `webhook.status != REJECTED` on the denominator (REJECTED emits a count but no retries), grouped by `server.address` |
+| Failures by status code | `webhook.status:FAILED`, grouped by `callback.response.status_code` |

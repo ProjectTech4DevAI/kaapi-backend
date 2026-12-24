@@ -8,7 +8,12 @@ from zoneinfo import ZoneInfo
 import requests
 
 from app.core.config import settings
-from app.crud.stats import WEBHOOK_SUMMARY_TITLE, StatRow, StatValue
+from app.crud.stats import (
+    WEBHOOK_SECTION_TITLES,
+    WEBHOOK_SUMMARY_TITLE,
+    StatRow,
+    StatValue,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +53,11 @@ class DiscordEmbed(TypedDict):
 
 STATS_SENDER_NAME = "Stats"
 VS_AVG_FOOTER = "vs avg = last 24 hrs compared with the 7-day daily average"
-NO_ACTIVITY_TITLE = "No activity this week"
+# Webhook queries look back 24 hours; every other section looks back 7 days.
+NO_ACTIVITY_CARDS = {
+    False: ("No activity this week", "No rows in the last 7 days"),
+    True: ("No activity in the last 24 hrs", "No rows in the last 24 hrs"),
+}
 TABLE_RULE_CHAR = "─"
 ORGANIZATION_COLUMN = "organization"
 # Columns that say where a row comes from rather than what it measures. A trend card
@@ -63,7 +72,7 @@ WINDOW_FIELD_NAME = "Last 24 hrs"
 # Full-column overrides checked before the generic "_24h"/"_7d" suffix stripping below,
 # for columns whose raw SQL name isn't self-explanatory in a Discord table/list.
 FULL_COLUMN_LABELS = {"retry_rate": "avg retries / delivery"}
-VERTICAL_LABELS = {"retry_rate": "average retries per delivery attempt"}
+VERTICAL_LABELS = {"retry_rate": "average retries per delivery"}
 
 
 def _column_label(column: str) -> str:
@@ -432,14 +441,18 @@ def format_sections(stats: dict[str, list[StatRow]]) -> list[StatsCard]:
                 )
         cards.append({"title": _sentence_case(title), "fields": fields})
 
-    if inactive_titles:
-        bullets = "\n".join(f"• {t}" for t in inactive_titles)
-        cards.append(
-            {
-                "title": NO_ACTIVITY_TITLE,
-                "fields": [{"name": "No rows in the last 7 days", "value": bullets}],
-            }
-        )
+    for is_webhook, (card_title, field_name) in NO_ACTIVITY_CARDS.items():
+        titles = [
+            t for t in inactive_titles if (t in WEBHOOK_SECTION_TITLES) == is_webhook
+        ]
+        if titles:
+            bullets = "\n".join(f"• {t}" for t in titles)
+            cards.append(
+                {
+                    "title": card_title,
+                    "fields": [{"name": field_name, "value": bullets}],
+                }
+            )
     return cards
 
 

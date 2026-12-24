@@ -198,14 +198,14 @@ def test_format_sections_renders_single_aggregate_row_vertically():
     assert "footer" not in card
     lines = _field(card, "Last 24 hrs")["value"].strip("`\n").splitlines()
     assert lines == [
-        "sent                                  6",
-        "rejected                              0",
-        "failed                                4",
+        "sent                          6",
+        "rejected                      0",
+        "failed                        4",
         "",
-        "first_attempt_success_pct             33.3",
-        "average retries per delivery attempt  2.0 (each delivery averaged 2.0 retries in that window)",
+        "first_attempt_success_pct     33.3",
+        "average retries per delivery  2.0 (each delivery averaged 2.0 retries in that window)",
         "",
-        "p95_latency_ms                        —",
+        "p95_latency_ms                —",
     ]
 
 
@@ -414,3 +414,15 @@ def test_post_to_discord_retries_once_after_rate_limit():
     assert mock_post.call_count == 2
     mock_sleep.assert_called_once_with(0.5)
     ok.raise_for_status.assert_called_once()
+
+
+def test_inactive_webhook_sections_use_the_24h_window():
+    stats = {"Evaluation Runs": [], "Failing Endpoints": [], "Webhook Failures": []}
+    weekly, daily = format_sections(stats)
+    assert weekly["title"] == "No activity this week"
+    assert weekly["fields"][0]["value"] == "• Evaluation Runs"
+    assert daily["title"] == "No activity in the last 24 hrs"
+    assert daily["fields"][0] == {
+        "name": "No rows in the last 24 hrs",
+        "value": "• Failing Endpoints\n• Webhook Failures",
+    }
