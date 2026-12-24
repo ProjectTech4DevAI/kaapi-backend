@@ -2,7 +2,7 @@ import logging
 import time
 from datetime import date, datetime
 from http import HTTPStatus
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
 import requests
@@ -27,6 +27,15 @@ STATS_TIMEZONE = ZoneInfo("Asia/Kolkata")
 class EmbedField(TypedDict):
     name: str
     value: str
+    inline: NotRequired[bool]
+
+
+class StatsCard(TypedDict):
+    """One Discord message: a section's display title, its fields and an optional footer."""
+
+    title: str
+    fields: list[EmbedField]
+    footer: NotRequired[str]
 
 
 class DiscordEmbed(TypedDict):
@@ -34,7 +43,21 @@ class DiscordEmbed(TypedDict):
     description: str
     color: int
     fields: list[EmbedField]
-    footer: dict[str, str]
+    footer: NotRequired[dict[str, str]]
+
+
+STATS_SENDER_NAME = "Stats"
+VS_AVG_FOOTER = "vs avg = last 24 hrs compared with the 7-day daily average"
+NO_ACTIVITY_TITLE = "No activity this week"
+TABLE_RULE_CHAR = "─"
+ORGANIZATION_COLUMN = "organization"
+# Columns that say where a row comes from rather than what it measures. A trend card
+# breaks down by the remaining text column (model, modality, job type) if there is one.
+LOCATION_COLUMNS = {ORGANIZATION_COLUMN, "project"}
+BREAKDOWN_FIELD_LABELS = {ORGANIZATION_COLUMN: "organisation", "job_type": "job type"}
+BREAKDOWN_HEADER_LABELS = {ORGANIZATION_COLUMN: "Org", "job_type": "Job type"}
+# Sections without a 24h/7d pair are the webhook delivery sections, all over 24h.
+WINDOW_FIELD_NAME = "Last 24 hrs"
 
 
 # Full-column overrides checked before the generic "_24h"/"_7d" suffix stripping below,
@@ -103,12 +126,14 @@ def _webhook_summary_flags(row: StatRow) -> list[str]:
 # doing 1 call/day doesn't get flagged for doing 0 one day.
 LLM_CALLS_MIN_AVG_DAILY = 5
 LLM_CALLS_UNDERPERFORM_RATIO = 0.5
+# 🔴 at or below this share of the daily average, 🟠 up to LLM_CALLS_UNDERPERFORM_RATIO.
+LLM_CALLS_SEVERE_RATIO = 0.25
 DAYS_IN_WEEK = 7
 
 
 def _llm_calls_flags(rows: list[StatRow]) -> list[str]:
-    """Bullet lines for LLM Calls rows running well below their own daily average."""
-    flags: list[str] = []
+    """Bullet lines for LLM Calls rows running well below their own daily average, worst first."""
+    flagged: list[tuple[float, str]] = []
     for row in rows:
         calls_24h, calls_7d = row.get("calls_24h"), row.get("calls_7d")
         if not isinstance(calls_24h, (int, float)) or not isinstance(
@@ -118,10 +143,15 @@ def _llm_calls_flags(rows: list[StatRow]) -> list[str]:
         avg_daily = calls_7d / DAYS_IN_WEEK
         if avg_daily < LLM_CALLS_MIN_AVG_DAILY:
             continue
-        if calls_24h <= avg_daily * LLM_CALLS_UNDERPERFORM_RATIO:
-            label = row.get("project") or row.get("organization")
-            flags.append(f"🔴 {label}: {calls_24h} calls, avg is {avg_daily:.0f}/day")
-    return flags
+        ratio = calls_24h / avg_daily
+        if ratio > LLM_CALLS_UNDERPERFORM_RATIO:
+            continue
+        dot = "🔴" if ratio <= LLM_CALLS_SEVERE_RATIO else "🟠"
+        label = row.get("project") or row.get("organization")
+        flagged.append(
+            (ratio, f"{dot} {label}: {calls_24h:,} calls, avg is {avg_daily:,.0f}/day")
+        )
+    return [line for _, line in sorted(flagged, key=lambda f: f[0])]
 
 
 def _24h_7d_pair(numeric_cols: list[str]) -> tuple[str, str] | None:
@@ -138,32 +168,25 @@ def _24h_7d_pair(numeric_cols: list[str]) -> tuple[str, str] | None:
     return None
 
 
-def _vs_avg_str(day_value: float, week_value: float) -> str:
-    """e.g. '▲ 25%' — today vs. the 7-day daily average, screenshot-style."""
+def _vs_avg_parts(day_value: float, week_value: float) -> tuple[str, str] | None:
+    """Arrow and percent for today vs. the 7-day daily average, or None with no history."""
     avg_daily = week_value / DAYS_IN_WEEK
     if avg_daily <= 0:
-        return "—"
+        return None
     pct = round(100 * (day_value - avg_daily) / avg_daily)
-    arrow = "▲" if pct >= 0 else "▼"
-    return f"{arrow} {abs(pct)}%"
+    return ("▲" if pct >= 0 else "▼", f"{abs(pct)}%")
 
 
-# Discord renders ANSI color codes inside a ```ansi fence (undocumented but widely
-# relied on). Bold variants (1;3x) read far more clearly than plain 3x on Discord's
-# dark theme. Applied only to the already-aligned vs-avg cell text, never to the
-# surrounding whitespace padding or any other column — the escape codes are
-# zero-width, so they don't affect column alignment.
-_ANSI_GREEN = "[1;32m"
-_ANSI_RED = "[1;31m"
-_ANSI_RESET = "[0m"
+def _vs_avg_str(day_value: float, week_value: float) -> str:
+    """e.g. '▲ 25%'."""
+    parts = _vs_avg_parts(day_value, week_value)
+    return f"{parts[0]} {parts[1]}" if parts else "—"
 
 
-def _colorize_vs_avg(aligned_text: str) -> str:
-    if "▲" in aligned_text:
-        return f"{_ANSI_GREEN}{aligned_text}{_ANSI_RESET}"
-    if "▼" in aligned_text:
-        return f"{_ANSI_RED}{aligned_text}{_ANSI_RESET}"
-    return aligned_text
+def _sentence_case(title: str) -> str:
+    """'LLM Calls' -> 'LLM calls': acronyms keep their case, the first word is kept."""
+    first, *rest = title.split()
+    return " ".join([first] + [w if w.isupper() else w.lower() for w in rest])
 
 
 def _truncate_field_value(value: str) -> str:
@@ -176,52 +199,201 @@ def _truncate_field_value(value: str) -> str:
     )
 
 
-def format_sections(stats: dict[str, list[StatRow]]) -> list[EmbedField]:
-    """Build one Discord embed field per stat section (name = title, value = table)."""
-    fields: list[EmbedField] = []
+def _breakdown_table(
+    header: str, rows: list[tuple[str, int, int]], total: tuple[int, int]
+) -> str:
+    """Code-block table: one row per breakdown value, then a Total row under a rule."""
+    parts = [_vs_avg_parts(day, week) for _, day, week in rows]
+    parts.append(_vs_avg_parts(*total))
+    # The arrow stays in a fixed column and the percent right-aligns after it.
+    pct_width = max((len(p[1]) for p in parts if p), default=0)
+
+    def vs_avg(day: int, week: int) -> str:
+        p = _vs_avg_parts(day, week)
+        return f"{p[0]} {p[1].rjust(pct_width)}" if p else "—"
+
+    head = (header, "24h", "7d", "vs avg")
+    body = [
+        (name, f"{day:,}", f"{week:,}", vs_avg(day, week)) for name, day, week in rows
+    ]
+    total_row = ("Total", f"{total[0]:,}", f"{total[1]:,}", vs_avg(*total))
+    show_total = len(rows) > 1
+    every_row = [head, *body, *([total_row] if show_total else [])]
+    widths = [max(len(r[i]) for r in every_row) for i in range(len(head))]
+
+    def line(cells: tuple[str, ...]) -> str:
+        aligned = [cells[0].ljust(widths[0])] + [
+            cells[i].rjust(widths[i]) for i in range(1, len(cells))
+        ]
+        return "  ".join(aligned).rstrip()
+
+    rule = TABLE_RULE_CHAR * len(line(head))
+    lines = [line(head), rule, *(line(r) for r in body)]
+    if show_total:
+        lines += [rule, line(total_row)]
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def _trend_card(
+    title: str,
+    rows: list[StatRow],
+    day_col: str,
+    week_col: str,
+    text_cols: list[str],
+) -> StatsCard:
+    """Headline tiles, a breakdown table and any flags for a section with 24h/7d counts."""
+    breakdown_col = next(
+        (c for c in reversed(text_cols) if c not in LOCATION_COLUMNS),
+        ORGANIZATION_COLUMN if ORGANIZATION_COLUMN in text_cols else text_cols[0],
+    )
+    totals: dict[str, list[int]] = {}
+    for row in rows:
+        value = row[breakdown_col]
+        key = "—" if value is None else str(value)
+        day_week = totals.setdefault(key, [0, 0])
+        # Both columns passed the numeric check in format_sections; counts are whole.
+        day_week[0] += int(row[day_col])
+        day_week[1] += int(row[week_col])
+    breakdown = sorted(
+        ((name, day, week) for name, (day, week) in totals.items()),
+        key=lambda r: (-r[1], -r[2], r[0]),
+    )
+    grand_day = sum(day for _, day, _ in breakdown)
+    grand_week = sum(week for _, _, week in breakdown)
+
+    header = BREAKDOWN_HEADER_LABELS.get(
+        breakdown_col, breakdown_col.replace("_", " ").capitalize()
+    )
+    label = BREAKDOWN_FIELD_LABELS.get(breakdown_col, breakdown_col.replace("_", " "))
+    fields: list[EmbedField] = [
+        {"name": "Last 24 hrs", "value": f"**{grand_day:,}**", "inline": True},
+        {"name": "Last 7 days", "value": f"**{grand_week:,}**", "inline": True},
+        {
+            "name": "vs daily avg",
+            "value": f"**{_vs_avg_str(grand_day, grand_week)}**",
+            "inline": True,
+        },
+        {
+            "name": f"By {label}",
+            "value": _truncate_field_value(
+                _breakdown_table(header, breakdown, (grand_day, grand_week))
+            ),
+        },
+    ]
+    if title == "LLM Calls":
+        flags = _llm_calls_flags(rows)
+        if flags:
+            fields.append(
+                {
+                    "name": "Needs a look",
+                    "value": _truncate_field_value("\n".join(flags)),
+                }
+            )
+    return {"title": _sentence_case(title), "fields": fields, "footer": VS_AVG_FOOTER}
+
+
+def _vertical_card_value(row: StatRow) -> str:
+    """A single aggregate row as a key/value list, metrics grouped by kind."""
+    labels = {c: VERTICAL_LABELS.get(c, c) for c in row}
+    label_width = max(len(label) for label in labels.values())
+
+    def cell(column: str) -> str:
+        value = row[column]
+        if value is None:
+            return "—"
+        if column == "retry_rate":
+            return (
+                f"{value:,} (each delivery averaged {value:,} retries in that window)"
+            )
+        return f"{value:,}"
+
+    lines: list[str] = []
+    prev_group = _vertical_group(next(iter(row)))
+    for c in row:
+        group = _vertical_group(c)
+        if group != prev_group:
+            lines.append("")
+        lines.append(f"{labels[c].ljust(label_width)}  {cell(c)}")
+        prev_group = group
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def _endpoint_cards_value(rows: list[StatRow], columns: list[str]) -> str:
+    """One small vertical card per endpoint: a fixed-width table misaligns on long URLs."""
+    other_cols = [c for c in columns if c != "endpoint"]
+    label_width = max(len(_column_label(c)) for c in other_cols)
+
+    def cell(c: str, row: StatRow) -> str:
+        value = row[c]
+        if value is None:
+            return "—"
+        return f"{value:,}" if isinstance(value, (int, float)) else str(value)
+
+    blocks = []
+    for row in rows:
+        lines = [
+            f"{_column_label(c).ljust(label_width)}  {cell(c, row)}" for c in other_cols
+        ]
+        blocks.append(f"**{row['endpoint']}**\n```\n" + "\n".join(lines) + "\n```")
+    return "\n\n".join(blocks)
+
+
+def _grouped_table_value(
+    rows: list[StatRow], text_cols: list[str], numeric_cols: list[str]
+) -> str:
+    """Rows grouped under a bold heading per leading text column, last text column as rows."""
+    group_cols = text_cols[:-1]
+    row_col = text_cols[-1] if text_cols else None
+    table_cols = ([row_col] if row_col else []) + numeric_cols
+    headers = {c: _column_label(c) for c in table_cols}
+
+    def cell(column: str, row: StatRow) -> str:
+        value = row[column]
+        return f"{value:,}" if column in numeric_cols else str(value)
+
+    groups: dict[tuple[StatValue, ...], list[StatRow]] = {}
+    for row in rows:
+        groups.setdefault(tuple(row[c] for c in group_cols), []).append(row)
+
+    blocks = []
+    for key, group_rows in groups.items():
+        widths = {
+            c: max(len(headers[c]), max(len(cell(c, r)) for r in group_rows))
+            for c in table_cols
+        }
+
+        def align(text: str, column: str) -> str:
+            width = widths[column]
+            return text.rjust(width) if column in numeric_cols else text.ljust(width)
+
+        header_line = "  ".join(align(headers[c], c) for c in table_cols).rstrip()
+        rule = TABLE_RULE_CHAR * len(header_line)
+        lines = [header_line, rule]
+        for row in group_rows:
+            lines.append("  ".join(align(cell(c, row), c) for c in table_cols).rstrip())
+        if row_col and len(group_rows) > 1:
+            total_cells = [
+                align("Total", c)
+                if c == row_col
+                else align(f"{sum(r[c] for r in group_rows):,}", c)
+                for c in table_cols
+            ]
+            lines += [rule, "  ".join(total_cells).rstrip()]
+
+        block = "```\n" + "\n".join(lines) + "\n```"
+        if group_cols:
+            block = f"**{' / '.join(str(k) for k in key)}**\n{block}"
+        blocks.append(block)
+    return "\n\n".join(blocks)
+
+
+def format_sections(stats: dict[str, list[StatRow]]) -> list[StatsCard]:
+    """Build one Discord card per stat section, plus one listing the empty sections."""
+    cards: list[StatsCard] = []
     inactive_titles: list[str] = []
     for title, rows in stats.items():
         if not rows:
             inactive_titles.append(title)
-            continue
-
-        # A single aggregate row has no column to group by, so render it as a vertical
-        # key: value list instead of a one-row table. Checked on string values, not the
-        # numeric/text split below, since that split would treat a NULL metric as text.
-        if len(rows) == 1 and not any(isinstance(v, str) for v in rows[0].values()):
-            row = rows[0]
-            labels = {c: VERTICAL_LABELS.get(c, c) for c in row}
-            label_width = max(len(label) for label in labels.values())
-
-            def cell(column: str, row: StatRow = row) -> str:
-                value = row[column]
-                if value is None:
-                    return "—"
-                if column == "retry_rate":
-                    return f"{value:,} (each delivery averaged {value:,} retries in that window)"
-                return f"{value:,}"
-
-            lines: list[str] = []
-            prev_group = _vertical_group(next(iter(row)))
-            for c in row:
-                group = _vertical_group(c)
-                if group != prev_group:
-                    lines.append("")
-                lines.append(f"{labels[c].ljust(label_width)}  {cell(c)}")
-                prev_group = group
-
-            fields.append({"name": title, "value": f"```\n{chr(10).join(lines)}\n```"})
-
-            flags = (
-                _webhook_summary_flags(row) if title == WEBHOOK_SUMMARY_TITLE else []
-            )
-            if flags:
-                fields.append(
-                    {
-                        "name": "Needs a look",
-                        "value": _truncate_field_value("\n".join(flags)),
-                    }
-                )
             continue
 
         columns = list(rows[0].keys())
@@ -229,158 +401,28 @@ def format_sections(stats: dict[str, list[StatRow]]) -> list[EmbedField]:
             c for c in columns if all(isinstance(row[c], (int, float)) for row in rows)
         ]
         text_cols = [c for c in columns if c not in numeric_cols]
+        day_week_pair = _24h_7d_pair(numeric_cols)
 
-        # Repeating org/project on every row is what pushed rows past Discord's
-        # embed width and wrapped the trailing columns. Instead, group rows by
-        # every text column but the last one and print that group once as a
-        # bold heading (bold only works outside the code block), leaving just
-        # the varying column + metrics — short enough to fit — in the table.
-        # "endpoint" values are long and vary wildly in length (bare host vs.
-        # host + opaque hash), so a fixed-width horizontal table misaligns badly.
-        # Checked by membership, not position: a column that happens to hold a NULL
-        # (e.g. last_status_code on a timeout) drops out of numeric_cols and would
-        # otherwise displace "endpoint" from being the last — and thus detected —
-        # text column. Render each endpoint as its own small vertical card instead,
-        # like the single-aggregate-row branch above.
-        if "endpoint" in text_cols:
-            other_cols = [c for c in columns if c != "endpoint"]
-            label_width = max(len(_column_label(c)) for c in other_cols)
-
-            def endpoint_cell(c: str, row: StatRow) -> str:
-                value = row[c]
-                if value is None:
-                    return "—"
-                return f"{value:,}" if isinstance(value, (int, float)) else str(value)
-
-            blocks = []
-            for row in rows:
-                lines = [
-                    f"{_column_label(c).ljust(label_width)}  {endpoint_cell(c, row)}"
-                    for c in other_cols
-                ]
-                block = f"```\n{chr(10).join(lines)}\n```"
-                blocks.append(f"**{row['endpoint']}**\n{block}")
-            fields.append(
-                {"name": title, "value": _truncate_field_value("\n\n".join(blocks))}
-            )
+        if day_week_pair and text_cols:
+            cards.append(_trend_card(title, rows, *day_week_pair, text_cols))
             continue
 
-        group_cols = text_cols[:-1]
-        row_col = text_cols[-1] if text_cols else None
-        day_week_pair = _24h_7d_pair(numeric_cols)
-        vs_avg_col = "vs avg" if (day_week_pair and row_col) else None
-        table_cols = (
-            ([row_col] if row_col else [])
-            + numeric_cols
-            + ([vs_avg_col] if vs_avg_col else [])
-        )
-        headers = {c: _column_label(c) for c in table_cols}
-        if vs_avg_col:
-            headers[vs_avg_col] = vs_avg_col
+        # A single aggregate row has no column to group by. Checked on string values,
+        # not the numeric/text split, since that split treats a NULL metric as text.
+        if len(rows) == 1 and not any(isinstance(v, str) for v in rows[0].values()):
+            value = _vertical_card_value(rows[0])
+        # Checked by membership, not position: a NULL column (e.g. last_status_code on
+        # a timeout) drops out of numeric_cols and would displace "endpoint".
+        elif "endpoint" in text_cols:
+            value = _endpoint_cards_value(rows, columns)
+        else:
+            value = _grouped_table_value(rows, text_cols, numeric_cols)
 
-        def cell(column: str, row: StatRow) -> str:
-            if column == vs_avg_col:
-                day_col, week_col = day_week_pair
-                return _vs_avg_str(row[day_col], row[week_col])
-            value = row[column]
-            return f"{value:,}" if column in numeric_cols else str(value)
-
-        def render_line(cell_cols: list[tuple[str, str]]) -> str:
-            return "  ".join(
-                _colorize_vs_avg(text) if c == vs_avg_col else text
-                for c, text in cell_cols
-            ).rstrip()
-
-        groups: dict[tuple[StatValue, ...], list[StatRow]] = {}
-        for row in rows:
-            groups.setdefault(tuple(row[c] for c in group_cols), []).append(row)
-
-        blocks = []
-        for key, group_rows in groups.items():
-            # Column width is driven by the widest value, uncapped, so long
-            # names (e.g. model ids) are never truncated.
-            widths = {
-                c: max(len(headers[c]), max(len(cell(c, r)) for r in group_rows))
-                for c in table_cols
-            }
-
-            def align(text: str, column: str) -> str:
-                width = widths[column]
-                right = column in numeric_cols or column == vs_avg_col
-                return text.rjust(width) if right else text.ljust(width)
-
-            header_line = "  ".join(align(headers[c], c) for c in table_cols).rstrip()
-            lines = [header_line, "-" * len(header_line)]
-            for row in group_rows:
-                lines.append(
-                    render_line([(c, align(cell(c, row), c)) for c in table_cols])
-                )
-
-            if row_col and len(group_rows) > 1:
-                totals = {c: sum(r[c] for r in group_rows) for c in numeric_cols}
-                total_cells = []
-                for c in table_cols:
-                    if c == row_col:
-                        total_cells.append((c, align("Total", c)))
-                    elif c == vs_avg_col:
-                        day_col, week_col = day_week_pair
-                        total_cells.append(
-                            (
-                                c,
-                                align(
-                                    _vs_avg_str(totals[day_col], totals[week_col]), c
-                                ),
-                            )
-                        )
-                    else:
-                        total_cells.append((c, align(f"{totals[c]:,}", c)))
-                lines.append("-" * len(header_line))
-                lines.append(render_line(total_cells))
-
-            table = "\n".join(lines)
-            fence = "ansi" if vs_avg_col else ""
-            block = f"```{fence}\n{table}\n```"
-            if group_cols:
-                block = f"**{' / '.join(str(k) for k in key)}**\n{block}"
-            blocks.append(block)
-
-        # A top-of-field grand total across every group, screenshot-style, shown
-        # before the per-group breakdown below (useful once there's more than one
-        # group to summarize across).
-        summary_block = None
-        if vs_avg_col:
-            day_col, week_col = day_week_pair
-            grand_day = sum(r[day_col] for r in rows)
-            grand_week = sum(r[week_col] for r in rows)
-            summary_cols = [day_col, week_col, vs_avg_col]
-            summary_text = {
-                day_col: f"{grand_day:,}",
-                week_col: f"{grand_week:,}",
-                vs_avg_col: _vs_avg_str(grand_day, grand_week),
-            }
-            summary_widths = {
-                c: max(len(headers[c]), len(summary_text[c])) for c in summary_cols
-            }
-            summary_header = "  ".join(
-                headers[c].rjust(summary_widths[c]) for c in summary_cols
-            ).rstrip()
-            summary_row = render_line(
-                [(c, summary_text[c].rjust(summary_widths[c])) for c in summary_cols]
-            )
-            summary_table = "\n".join(
-                [summary_header, "-" * len(summary_header), summary_row]
-            )
-            summary_block = f"```ansi\n{summary_table}\n```"
-
-        # Blank line between blocks, not just "\n": otherwise each org's closing
-        # ``` butts straight into the next org's bold heading with no breathing room.
-        all_blocks = ([summary_block] if summary_block else []) + blocks
-        fields.append(
-            {"name": title, "value": _truncate_field_value("\n\n".join(all_blocks))}
-        )
-
-        if title == "LLM Calls":
-            flags = _llm_calls_flags(rows)
+        fields: list[EmbedField] = [
+            {"name": WINDOW_FIELD_NAME, "value": _truncate_field_value(value)}
+        ]
+        if title == WEBHOOK_SUMMARY_TITLE:
+            flags = _webhook_summary_flags(rows[0])
             if flags:
                 fields.append(
                     {
@@ -388,63 +430,67 @@ def format_sections(stats: dict[str, list[StatRow]]) -> list[EmbedField]:
                         "value": _truncate_field_value("\n".join(flags)),
                     }
                 )
+        cards.append({"title": _sentence_case(title), "fields": fields})
 
     if inactive_titles:
         bullets = "\n".join(f"• {t}" for t in inactive_titles)
-        fields.append({"name": "No activity this week", "value": bullets})
-    return fields
+        cards.append(
+            {
+                "title": NO_ACTIVITY_TITLE,
+                "fields": [{"name": "No rows in the last 7 days", "value": bullets}],
+            }
+        )
+    return cards
+
+
+def _date_label(stat_date: date) -> str:
+    """e.g. 'Thu, 10 Dec 2026'. Avoids strftime's platform-specific '%-d'."""
+    return (
+        f"{stat_date.strftime('%a')}, {stat_date.day} "
+        f"{stat_date.strftime('%b')} {stat_date.year}"
+    )
 
 
 def post_to_discord(
-    fields: list[EmbedField],
+    cards: list[StatsCard],
     *,
     today: date | None = None,
     description: str = "Daily platform feature stats",
     footer: str | None = None,
     mention_role_id: str | None = None,
 ) -> None:
+    """Post each card as its own Discord message; `footer` applies to cards without one."""
     url = settings.DISCORD_STATS_WEBHOOK_URL
     if not url:
         return
 
-    stat_date = today or datetime.now(STATS_TIMEZONE).date()
-    # Avoid strftime's platform-specific no-leading-zero flag ("%-d" / "%#d").
-    title = f"Date: {stat_date.day} {stat_date.strftime('%B')} {stat_date.year}"
-    # Mention the role once per post, on its first message only — repeating it on
-    # every section's message would be spammy.
-    pending_mention = mention_role_id
-
-    # One section (LLM Calls, LLM Modality, Evaluation Runs, ...) per Discord message —
-    # batching them into a shared embed made each one cramped and hard to scan.
-    for field in fields:
-        embed = _new_embed(title, description, footer)
-        embed["fields"].append(field)
-        _post(str(url), embed, mention_role_id=pending_mention)
-        pending_mention = None
-
-
-def _new_embed(title: str, description: str, footer: str | None = None) -> DiscordEmbed:
-    return {
-        "title": title,
-        "description": description,
-        "color": DISCORD_EMBED_BORDER_COLOR,
-        "fields": [],
-        "footer": {"text": footer} if footer else {},
-    }
-
-
-def _post(url: str, embed: DiscordEmbed, *, mention_role_id: str | None = None) -> None:
-    # Discord's embed schema requires "text" whenever "footer" is present at all,
-    # so an unset footer must be dropped rather than sent as {}.
-    payload_embed: dict = dict(embed)
-    if not payload_embed["footer"]:
-        del payload_embed["footer"]
-    payload: dict = {"embeds": [payload_embed]}
+    date_label = _date_label(today or datetime.now(STATS_TIMEZONE).date())
+    # The role ping goes in its own message so it doesn't sit on top of the first card.
     if mention_role_id:
-        payload["content"] = f"<@&{mention_role_id}>"
-        # A role mention in plain message content pings silently unless the role
-        # is explicitly allowed — restrict to just this role, never @everyone/@here.
-        payload["allowed_mentions"] = {"roles": [mention_role_id]}
+        _post(
+            str(url),
+            {
+                "username": STATS_SENDER_NAME,
+                "content": f"<@&{mention_role_id}>",
+                # Without allowed_mentions the ping is silent; never allow @everyone/@here.
+                "allowed_mentions": {"roles": [mention_role_id]},
+            },
+        )
+
+    for card in cards:
+        embed: DiscordEmbed = {
+            "title": f"{card['title']} · {date_label}",
+            "description": description,
+            "color": DISCORD_EMBED_BORDER_COLOR,
+            "fields": card["fields"],
+        }
+        card_footer = card.get("footer") or footer
+        if card_footer:
+            embed["footer"] = {"text": card_footer}
+        _post(str(url), {"username": STATS_SENDER_NAME, "embeds": [embed]})
+
+
+def _post(url: str, payload: dict[str, object]) -> None:
     try:
         response = requests.post(url, json=payload, timeout=5)
         if response.status_code == HTTPStatus.TOO_MANY_REQUESTS:

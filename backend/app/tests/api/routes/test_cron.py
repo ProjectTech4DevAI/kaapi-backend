@@ -322,9 +322,9 @@ def test_daily_stats_cron_job_posts_webhook_sections_as_separate_message(
 
     assert response.status_code == 200
     assert post.call_count == 2
-    first_fields, second_fields = (call.args[0] for call in post.call_args_list)
-    assert [f["name"] for f in first_fields] == ["LLM Calls"]
-    assert [f["name"] for f in second_fields] == ["Webhook Summary"]
+    first_cards, second_cards = (call.args[0] for call in post.call_args_list)
+    assert [c["title"] for c in first_cards] == ["LLM calls"]
+    assert [c["title"] for c in second_cards] == ["Webhook summary"]
 
 
 def test_daily_stats_cron_job_requires_superuser(
