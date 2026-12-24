@@ -21,7 +21,7 @@ CREDENTIALS_CREATE_EXAMPLES: Examples = {
         },
     ),
     "google_gcp": (
-        "Google GCP with your service account and bucket (project_id and location optional)",
+        "Google GCP with your service account and bucket (project_id optional; location is a GCP region, default global)",
         {
             "is_active": True,
             "credential": {

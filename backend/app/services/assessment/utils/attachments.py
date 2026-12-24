@@ -236,11 +236,14 @@ def build_anthropic_attachment_parts(
 
 
 def build_gemini_video_part(
-    url: str, video_part_config: dict[str, JsonValue] | None = None
+    url: str,
+    video_part_config: dict[str, JsonValue] | None = None,
+    *,
+    vertex: bool = False,
 ) -> dict[str, JsonValue]:
-    """One Gemini ``fileData`` video part; a YouTube url must carry no mimeType."""
+    """One Gemini ``fileData`` video part; a YouTube url carries no mimeType except on Vertex."""
     file_data: dict[str, JsonValue] = {"fileUri": url}
-    if (urlparse(url).hostname or "").lower() not in YOUTUBE_HOSTS:
+    if vertex or (urlparse(url).hostname or "").lower() not in YOUTUBE_HOSTS:
         file_data["mimeType"] = _resolve_video_mime_from_url(url) or _DEFAULT_VIDEO_MIME
     return {"fileData": file_data, **(video_part_config or {})}
 
@@ -249,6 +252,8 @@ def build_gemini_attachment_parts(
     value: str,
     att: AssessmentAttachment,
     video_part_config: dict[str, JsonValue] | None = None,
+    *,
+    vertex: bool = False,
 ) -> list[dict[str, JsonValue]]:
     """Convert one dataset cell into one or more Gemini content parts (by URL).
 
@@ -268,7 +273,7 @@ def build_gemini_attachment_parts(
             mime_type = _guess_image_mime_from_url(url) or _DEFAULT_IMAGE_MIME
             parts.append({"fileData": {"mimeType": mime_type, "fileUri": url}})
         elif item_type == "video":
-            parts.append(build_gemini_video_part(url, video_part_config))
+            parts.append(build_gemini_video_part(url, video_part_config, vertex=vertex))
         elif item_type == "audio":
             mime_type = _resolve_audio_mime_from_url(url) or _DEFAULT_AUDIO_MIME
             parts.append({"fileData": {"mimeType": mime_type, "fileUri": url}})

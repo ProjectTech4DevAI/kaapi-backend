@@ -273,6 +273,14 @@ class Settings(BaseSettings):
     # How long, per API worker process, a verified API key skips the bcrypt check.
     API_KEY_CACHE_SECONDS: int = 300
 
+    CACHE_REDIS_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0)
+    # Short: a delete whose eviction fails, or a migration that rewrites blobs, is stale only this long.
+    CACHE_CONFIG_BLOB_TTL_SECONDS: int = Field(default=300, gt=0)
+
+    # RESPONSE assessment only; every other caller keeps the SDK defaults.
+    ASSESSMENT_RESPONSE_PROVIDER_TIMEOUT_SECONDS: int = Field(default=60, gt=0)
+    ASSESSMENT_RESPONSE_PROVIDER_MAX_ATTEMPTS: int = Field(default=3, ge=1)
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def COMPUTED_CELERY_WORKER_CONCURRENCY(self) -> int:

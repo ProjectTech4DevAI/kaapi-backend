@@ -1,4 +1,4 @@
-"""Celery task definitions, split across two priority queues.
+"""Celery task definitions, split across priority queues.
 
 `default` (every task below except the `evaluations` ones), ordered by the
 per-task `priority`:
@@ -25,7 +25,11 @@ only reorders messages still waiting in a queue, so on a shared queue that work
 occupies every worker slot and delays priority-9 LLM jobs. A separate queue
 with its own worker pool makes the isolation physical.
 
-Both queues are declared with `x-max-priority=10`. Higher priority drains first;
+`dedup` (run_duplicate_detection, fail_duplicate_detection) and
+`assessment_response` (run_assessment_response, fail_assessment_response) each
+hold only their own tasks, so their workers can be sized and scaled apart.
+
+Every queue is declared with `x-max-priority=10`. Higher priority drains first;
 within the same priority, delivery is FIFO.
 """
 
@@ -39,8 +43,14 @@ from gevent import Timeout
 from opentelemetry import context as otel_context
 from opentelemetry import propagate, trace
 from opentelemetry.context import Context
+from sqlalchemy.exc import OperationalError
 
-from app.celery.celery_app import DEDUP_QUEUE, EVALUATIONS_QUEUE, celery_app
+from app.celery.celery_app import (
+    ASSESSMENT_RESPONSE_QUEUE,
+    DEDUP_QUEUE,
+    EVALUATIONS_QUEUE,
+    celery_app,
+)
 from app.celery.utils import gevent_timeout
 from app.core.config import settings
 from app.core.telemetry import LogModuleEnum, log_context
@@ -296,14 +306,59 @@ def run_assessment_api_batch(
     return result
 
 
-@celery_app.task(bind=True, queue="default", priority=2)
+@celery_app.task(bind=True, queue=ASSESSMENT_RESPONSE_QUEUE, priority=2)
 @gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "run_assessment_response")
 def run_assessment_response(self, execution_id: int, trace_id: str, **kwargs):
     """Run a RESPONSE assessment end to end and deliver its result by callback."""
     from app.services.assessment.api.response import run_response_assessment
 
     _set_trace(trace_id)
-    return run_response_assessment(execution_id=execution_id)
+    recheck_in = run_response_assessment(execution_id=execution_id)
+    if recheck_in is not None:
+        _schedule_response_recheck(
+            self.request.id,
+            execution_id=execution_id,
+            trace_id=trace_id,
+            countdown=recheck_in,
+        )
+
+
+@celery_app.task(
+    bind=True,
+    queue=ASSESSMENT_RESPONSE_QUEUE,
+    priority=2,
+    # A transient DB error must not leave the run PROCESSING with no callback.
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+)
+@gevent_timeout(settings.CELERY_TASK_SOFT_TIME_LIMIT, "fail_assessment_response")
+def fail_assessment_response(
+    self, failed_task_id: str, *, execution_id: int, trace_id: str
+) -> None:
+    """link_error handler of run_assessment_response: fail the run its task abandoned."""
+    from app.services.assessment.api.response import fail_interrupted
+
+    _set_trace(trace_id)
+    recheck_in = fail_interrupted(execution_id=execution_id)
+    if recheck_in is not None:
+        # A fresh task, so the recheck does not spend the OperationalError retry budget.
+        _schedule_response_recheck(
+            failed_task_id,
+            execution_id=execution_id,
+            trace_id=trace_id,
+            countdown=recheck_in,
+        )
+
+
+def _schedule_response_recheck(
+    failed_task_id: str, *, execution_id: int, trace_id: str, countdown: int
+) -> None:
+    """Run fail_assessment_response once the run would count as abandoned."""
+    fail_assessment_response.apply_async(
+        args=[failed_task_id],
+        kwargs={"execution_id": execution_id, "trace_id": trace_id},
+        countdown=countdown,
+    )
 
 
 @celery_app.task(

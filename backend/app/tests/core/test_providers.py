@@ -59,3 +59,19 @@ def test_parse_gcp_credentials_accepts_sa_key_object():
 def test_parse_gcp_credentials_rejects_non_object_sa_key(sa_key: object):
     with pytest.raises(ValueError, match="sa_key"):
         parse_provider_credentials("google-gcp", {**_GCP_CRED, "sa_key": sa_key})
+
+
+@pytest.mark.parametrize("location", ["attacker.example#", "us-central1/x", "US"])
+def test_parse_gcp_credentials_rejects_non_region_location(location: str):
+    with pytest.raises(ValueError, match="location"):
+        parse_provider_credentials(
+            "google-gcp", {**_GCP_CRED, "location": location, "sa_key": _SA_KEY}
+        )
+
+
+@pytest.mark.parametrize("location", ["", None])
+def test_parse_gcp_credentials_blank_location_is_global(location: object):
+    creds = parse_provider_credentials(
+        "google-gcp", {**_GCP_CRED, "location": location, "sa_key": _SA_KEY}
+    )
+    assert creds.location == "global"

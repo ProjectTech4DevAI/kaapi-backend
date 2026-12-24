@@ -57,7 +57,11 @@ from app.models.llm.request import CompletionType
 from app.services.assessment.api.batch import PipelineStage, stage_params, stage_prompt
 from app.services.assessment.validators import normalize_llm_text
 from app.services.llm.mappers import map_kaapi_to_google_params
-from app.services.llm.providers.google_gcp import GoogleGCPClient, GoogleGCPProvider
+from app.services.llm.providers.google_gcp import (
+    GoogleGCPClient,
+    GoogleGCPProvider,
+    vertex_endpoint,
+)
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -149,9 +153,13 @@ class DuplicateDetector(GoogleGCPProvider):
         _, project, _, location, *_ = corpora[0].split("/")
 
         try:
+            endpoint = vertex_endpoint(location)
+        except ValueError as exc:
+            return [], str(exc)
+
+        try:
             response = self._http.post(
-                f"https://{location}-aiplatform.googleapis.com/v1/projects/{project}"
-                f"/locations/{location}:retrieveContexts",
+                f"{endpoint}/v1/projects/{project}/locations/{location}:retrieveContexts",
                 json={
                     "vertex_rag_store": {
                         "rag_resources": [{"rag_corpus": c} for c in corpora]

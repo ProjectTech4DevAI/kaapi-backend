@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.celery.celery_app import ASSESSMENT_RESPONSE_QUEUE, celery_app
 from app.celery.tasks import job_execution
 
 SENTINEL = object()
@@ -156,6 +157,62 @@ class TestRunAssessmentResponse:
 
         assert received == [7]
 
+    def test_schedules_a_recheck_when_the_run_may_still_be_running(self):
+        with (
+            patch.object(job_execution, "_set_trace", lambda trace_id: None),
+            patch(
+                "app.services.assessment.api.response.run_response_assessment",
+                return_value=42,
+            ),
+            patch.object(
+                job_execution.fail_assessment_response, "apply_async"
+            ) as apply_async,
+        ):
+            job_execution.run_assessment_response(execution_id=7, trace_id="trace-1")
+
+        assert apply_async.call_args.kwargs["countdown"] == 42
+        assert apply_async.call_args.kwargs["kwargs"] == {
+            "execution_id": 7,
+            "trace_id": "trace-1",
+        }
+
+
+class TestFailAssessmentResponse:
+    def test_fails_the_interrupted_execution(self):
+        received: list[int] = []
+        with (
+            patch.object(job_execution, "_set_trace", lambda trace_id: None),
+            patch(
+                "app.services.assessment.api.response.fail_interrupted",
+                lambda *, execution_id: received.append(execution_id),
+            ),
+        ):
+            job_execution.fail_assessment_response(
+                "failed-task-id", execution_id=7, trace_id="trace-1"
+            )
+
+        assert received == [7]
+
+    def test_reenqueues_while_the_run_may_still_be_running(self):
+        with (
+            patch.object(job_execution, "_set_trace", lambda trace_id: None),
+            patch(
+                "app.services.assessment.api.response.fail_interrupted",
+                return_value=42,
+            ),
+            patch.object(
+                job_execution.fail_assessment_response, "apply_async"
+            ) as apply_async,
+            patch.object(job_execution.fail_assessment_response, "retry") as retry,
+        ):
+            job_execution.fail_assessment_response(
+                "failed-task-id", execution_id=7, trace_id="trace-1"
+            )
+
+        retry.assert_not_called()
+        assert apply_async.call_args.kwargs["countdown"] == 42
+        assert apply_async.call_args.kwargs["args"] == ["failed-task-id"]
+
 
 class TestRunChatbotSessionMessage:
     def test_hands_service_a_uuid_session_id(self):
@@ -277,3 +334,14 @@ class TestFailDuplicateDetection:
 
         # A leaked context would put the worker's next task into this request's trace.
         assert not trace.get_current_span().get_span_context().is_valid
+
+
+@pytest.mark.parametrize(
+    "task",
+    [job_execution.run_assessment_response, job_execution.fail_assessment_response],
+    ids=lambda task: task.name.rsplit(".", 1)[-1],
+)
+def test_response_tasks_route_to_the_assessment_response_queue(task) -> None:
+    route = celery_app.amqp.router.route(task._get_exec_options(), task.name)
+    assert route["queue"].name == ASSESSMENT_RESPONSE_QUEUE
+    assert route["queue"].routing_key == ASSESSMENT_RESPONSE_QUEUE

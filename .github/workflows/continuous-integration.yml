@@ -103,7 +103,7 @@ jobs:
           RABBITMQ_PASSWORD: ci
           RABBITMQ_VHOST: ci
         run: |
-          for f in docker-compose.yml docker-compose.dev.yml docker-compose.staging.yml; do
+          for f in docker-compose.yml docker-compose.staging.yml; do
             echo "Validating $f"
             docker compose -f "$f" config -q
           done

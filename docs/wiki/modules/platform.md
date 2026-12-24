@@ -16,6 +16,7 @@ All paths relative to `backend/app/`.
 | Webhook log | — (write-only, no reader yet) | `webhook_log` (`models/webhook_log.py`) | `crud/webhook_log.py`; one row per `send_callback` (`utils.py`) call: DELIVERED / FAILED / REJECTED (SSRF-validation failure, no request), attempt count, last status code, `latency` (ms, all attempts incl. backoff), `request_bytes`, client `request_metadata` (payload itself not stored), truncated response, `trace_id` = correlation id. Attribution via `send_callback` kw-only `resource_type` / `resource_id` / `project_id` / `organization_id` / `request_metadata`; write failures are logged and swallowed |
 | Cron | `api/routes/cron.py` | — | triggers batch polling (`crud/evaluations/cron.py`, `crud/assessment/cron.py` — the latter polls `method == RUN` assessments only; API-client BATCH runs are driven by their own Celery self-re-enqueue); `llm_call` retention redaction (`services/llm/retention.py`, see [llm-call.md](llm-call.md)) |
 | Jobs | — | `job` (`models/job.py`), `batch_job` (`models/batch_job.py`) | `crud/jobs.py`, `crud/job/`, `services/job_monitoring.py` |
+| Redis cache | — | — | `core/cache.py` — `get_or_set_json(key, ttl, load)` (cache-aside; a failed or timed-out read (`CACHE_REDIS_TIMEOUT_SECONDS`) returns `load()` without writing; a miss or unreadable entry calls `load()` and writes the key) and `delete(*keys)`; Redis failures are logged, never raised. Callers own key shape and tenant scoping (put `project_id` in the key). Used for assessment config blobs (`crud/assessment/api.py::read_assessment_blob`) |
 
 ## Credential contracts
 
@@ -42,7 +43,7 @@ single source of truth:
   JSON key is rejected at create/update. Rows saved before this as a string
   must be re-saved as an object.
 - `GoogleGcpCredentials.sa_key` is required; `project_id` is optional and
-  defaults to the key's own.
+  defaults to the key's own. `location` must match `GCP_LOCATION_PATTERN` (a bare region name); a blank one is stored as `global`.
 - Responses (`CredsPublic.credential`, `GET /credentials/provider/{provider}`)
   are masked, so they are typed `CredentialPayload` (`dict[str, JsonValue]`)
   rather than a provider model.
